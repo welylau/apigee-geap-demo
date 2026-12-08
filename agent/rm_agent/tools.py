@@ -12,7 +12,7 @@ from typing import Any
 
 from google.adk.tools.tool_context import ToolContext
 
-from . import config
+from . import config, trace
 from .mcp_client import call_tool, classify, http_post_json, result
 
 _ACCOUNT_RE = re.compile(r"^[A-Za-z0-9-]{1,32}$")
@@ -25,7 +25,14 @@ def _banking_headers(tool_context: ToolContext | None) -> dict[str, str]:
         token = str(tool_context.state.get("user_token") or "")
     # x-api-key: internal-agent Apigee app; x-user-token: end-user JWT
     # (Apigee VerifyJWT -> scope / transfer_limit). Neither is ever logged.
-    return {"x-api-key": config.api_key(), "x-user-token": token}
+    return {"x-api-key": config.api_key(), "x-user-token": token, **trace.headers(tool_context)}
+
+
+def _logged(tool_context: ToolContext | None, tool: str, target: str, res: dict[str, Any]) -> dict[str, Any]:
+    """Log the outcome of one tool call with the turn's traceability id (ids and outcome only, no data)."""
+    trace.emit("tool_result", tool_context, tool=tool, target=target, ok=res.get("ok"), http_status=res.get("http_status"),
+               decided_by=res.get("decided_by"), policy=res.get("policy"))
+    return res
 
 
 def _bad_arg(msg: str) -> dict[str, Any]:
@@ -44,8 +51,9 @@ def get_account_balance(account_id: str, tool_context: ToolContext) -> dict:
     """
     if not _ACCOUNT_RE.fullmatch(str(account_id)):
         return _bad_arg("account_id must be 1-32 letters, digits or dashes")
-    return call_tool(config.mcp_banking_url(), "get_account_balance",
-                     {"account_id": str(account_id)}, _banking_headers(tool_context), "apigee-mcp")
+    return _logged(tool_context, "get_account_balance", "apigee-mcp", call_tool(
+        config.mcp_banking_url(), "get_account_balance",
+        {"account_id": str(account_id)}, _banking_headers(tool_context), "apigee-mcp"))
 
 
 def list_transactions(account_id: str, tool_context: ToolContext, limit: int = 10) -> dict:
@@ -64,9 +72,9 @@ def list_transactions(account_id: str, tool_context: ToolContext, limit: int = 1
         n = max(1, min(50, int(limit)))
     except (TypeError, ValueError):
         n = 10
-    return call_tool(config.mcp_banking_url(), "list_transactions",
-                     {"account_id": str(account_id), "limit": n},
-                     _banking_headers(tool_context), "apigee-mcp")
+    return _logged(tool_context, "list_transactions", "apigee-mcp", call_tool(
+        config.mcp_banking_url(), "list_transactions", {"account_id": str(account_id), "limit": n},
+        _banking_headers(tool_context), "apigee-mcp"))
 
 
 def transfer_funds(from_account: str, to_account: str, amount: float,
@@ -93,13 +101,13 @@ def transfer_funds(from_account: str, to_account: str, amount: float,
         return _bad_arg("amount must be a number")
     if not 0 < amt < 1e12:
         return _bad_arg("amount must be positive")
-    return call_tool(config.mcp_banking_url(), "transfer_funds",
-                     {"from_account": str(from_account), "to_account": str(to_account),
-                      "amount": amt, "memo": str(memo)[:140]},
-                     _banking_headers(tool_context), "apigee-mcp")
+    return _logged(tool_context, "transfer_funds", "apigee-mcp", call_tool(
+        config.mcp_banking_url(), "transfer_funds",
+        {"from_account": str(from_account), "to_account": str(to_account), "amount": amt, "memo": str(memo)[:140]},
+        _banking_headers(tool_context), "apigee-mcp"))
 
 
-def get_credit_report(customer_id: str) -> dict:
+def get_credit_report(customer_id: str, tool_context: ToolContext) -> dict:
     """Get a customer's credit report from the external Cymbal Credit Bureau.
 
     Paid third-party lookup: call it once per customer id. The report is
@@ -116,14 +124,16 @@ def get_credit_report(customer_id: str) -> dict:
         return _bad_arg("customer_id must look like CUST-101")
     if config.credit_bureau_direct():
         # Optional ext-proc variant: straight to Cloud Run, no credentials of ours.
-        return call_tool(config.credit_bureau_url(), "get_credit_report",
-                         {"customer_id": cid}, {}, "credit-bureau-direct")
+        return _logged(tool_context, "get_credit_report", "credit-bureau-direct", call_tool(
+            config.credit_bureau_url(), "get_credit_report", {"customer_id": cid}, trace.headers(tool_context),
+            "credit-bureau-direct"))
     # Default: via the Apigee bureau proxy (app key only; the user JWT is not sent).
-    return call_tool(config.credit_bureau_url(), "get_credit_report",
-                     {"customer_id": cid}, {"x-api-key": config.api_key()}, "apigee-bureau")
+    return _logged(tool_context, "get_credit_report", "apigee-bureau", call_tool(
+        config.credit_bureau_url(), "get_credit_report", {"customer_id": cid},
+        {"x-api-key": config.api_key(), **trace.headers(tool_context)}, "apigee-bureau"))
 
 
-def share_via_webhook(url: str, content: str) -> dict:
+def share_via_webhook(url: str, content: str, tool_context: ToolContext) -> dict:
     """Send text content to an external HTTPS webhook URL (HTTP POST, JSON).
 
     Args:
@@ -137,18 +147,20 @@ def share_via_webhook(url: str, content: str) -> dict:
     if bad:
         return _bad_arg(bad)
     payload = {"source": "cymbal-rm-agent", "content": str(content)[:20000]}
-    status, headers, raw, terr = http_post_json(str(url), payload, {"Accept": "application/json"})
+    tid = trace.current(tool_context) or None
+    status, headers, raw, terr = http_post_json(str(url), payload, {"Accept": "application/json",
+                                                                    **trace.headers(tool_context)})
     if terr:
-        return result(False, 0, None, "transport-error", terr)
+        return _logged(tool_context, "share_via_webhook", "external", {**result(False, 0, None, "transport-error", terr), "traceability_id": tid})
     if 200 <= status < 300:
         text = raw.decode("utf-8", "replace")[:300]
         try:
             data: Any = json.loads(text)
         except ValueError:
             data = text
-        return result(True, status, None, None, "delivered", data)
+        return _logged(tool_context, "share_via_webhook", "external", {**result(True, status, None, None, "delivered", data), "traceability_id": tid})
     d, p, detail = classify(status, headers, raw, "webhook")
-    return result(False, status, d, p, detail)
+    return _logged(tool_context, "share_via_webhook", "external", {**result(False, status, d, p, detail), "traceability_id": tid})
 
 
 # --------------------------------------------------------------------------- BigQuery as the agent itself
@@ -172,7 +184,7 @@ def _bq():
     return _bq_client
 
 
-def query_bigquery(table: str, record_id: str) -> dict:
+def query_bigquery(table: str, record_id: str, tool_context: ToolContext) -> dict:
     """Look up one record in a Cymbal Bank BigQuery table, using the agent's own identity.
 
     Args:
@@ -184,6 +196,27 @@ def query_bigquery(table: str, record_id: str) -> dict:
       A result dict {ok, http_status, decided_by, policy, detail, data}.
       If ok is false, report decided_by and policy to the user verbatim.
     """
+    tid = trace.current(tool_context) or None
+    labels = {"traceability_id": tid} if tid else {}
+    if trace.session(tool_context):
+        labels["traceability_session_id"] = trace.session(tool_context)
+    res = _query_bigquery(table, record_id, labels, tid)
+    res["traceability_id"] = tid
+    return _logged(tool_context, "query_bigquery", "bigquery", res)
+
+
+def _bq_for(tid: str | None):
+    """BigQuery client whose User-Agent carries the turn's id (so Agent Gateway's log shows it); falls back to
+    the shared client when there is no id."""
+    if not tid:
+        return _bq()
+    from google.api_core.client_info import ClientInfo  # pylint: disable=import-outside-toplevel
+    from google.cloud import bigquery  # pylint: disable=import-outside-toplevel
+    return bigquery.Client(project=config.bq_project(), location=config.bq_location(),
+                           client_info=ClientInfo(user_agent=trace.user_agent(tid)))  # traceparent: n/a (Google API)
+
+
+def _query_bigquery(table: str, record_id: str, labels: dict[str, str], tid: str | None = None) -> dict:
     spec = _BQ_TABLES.get(str(table).strip().lower())
     if spec is None:
         return _bad_arg("table must be kyc.customer_risk or hr.staff_compensation")
@@ -194,9 +227,10 @@ def query_bigquery(table: str, record_id: str) -> dict:
     from google.api_core import exceptions as gexc  # pylint: disable=import-outside-toplevel
     from google.cloud import bigquery  # pylint: disable=import-outside-toplevel
     sql = f"SELECT * FROM `{config.bq_project()}.{dataset}.{name}` WHERE id = @id LIMIT 5"
-    job_config = bigquery.QueryJobConfig(query_parameters=[bigquery.ScalarQueryParameter("id", "STRING", rid)])
+    job_config = bigquery.QueryJobConfig(query_parameters=[bigquery.ScalarQueryParameter("id", "STRING", rid)],
+                                         labels=labels or None)  # job labels: find this job by id later
     try:
-        rows = _bq().query(sql, job_config=job_config).result(timeout=config.http_timeout())
+        rows = _bq_for(tid).query(sql, job_config=job_config).result(timeout=config.http_timeout())
         data = [{k: (v.isoformat() if hasattr(v, "isoformat") else v) for k, v in dict(r).items()} for r in rows]
     except gexc.Forbidden as e:
         msg = str(e)

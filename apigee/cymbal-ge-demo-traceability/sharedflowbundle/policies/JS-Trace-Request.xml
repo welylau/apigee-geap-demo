@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!-- Validates / mints x-traceability-id. Never fails the call (continueOnError): tracing must not break the API. -->
+<Javascript continueOnError="true" enabled="true" name="JS-Trace-Request" timeLimit="200">
+    <IncludeURL>jsc://trace-lib.js</IncludeURL>
+    <ResourceURL>jsc://trace-request.js</ResourceURL>
+</Javascript>

@@ -11,6 +11,7 @@ One HTTP server that imitates, per DESIGN.md:
                                               and Model Armor response block (injection)
   POST /gw/webhook                            "Agent Gateway" default deny (unregistered host)
   GET  /_requests                             recorded LLM request metadata (for asserts)
+  GET  /_traces                               x-traceability-id seen per request path (Apigee echoes it back)
   POST /_reset                                reset counters/recordings
 The gateway simulations reproduce the documented denial body
   {"code": 403, "message": "403 Forbidden. {'message': 'Egress request is not authorized.', ...}"}
@@ -40,7 +41,7 @@ ACCOUNTS = {
     "5678": {"owner": "Marcus Lee", "balance": 15230.00},
     "9012": {"owner": "Siti Rahman", "balance": 980.55},
 }
-STATE: dict[str, Any] = {"llm_requests": [], "bureau_calls": []}
+STATE: dict[str, Any] = {"llm_requests": [], "bureau_calls": [], "traces": [], "mark": 0}
 LOCK = threading.Lock()
 
 
@@ -235,6 +236,9 @@ class H(BaseHTTPRequestHandler):
             sys.stderr.write("mock: " + fmt % args + "\n")
 
     def send_raw(self, status: int, body: bytes, headers: dict[str, str] | None = None) -> None:
+        tid = self.headers.get("x-traceability-id")
+        if self.path.startswith("/cymbal-ge-demo/"):  # like the Apigee shared flow: echo (or mint) the id
+            headers = dict(headers or {}, **{"x-traceability-id": tid or "trc-20261207-mockmintid-g"})
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
@@ -250,13 +254,26 @@ class H(BaseHTTPRequestHandler):
         if self.path == "/_requests":
             with LOCK:
                 return self.send_json(200, STATE["llm_requests"])
+        if self.path == "/_traces":
+            with LOCK:
+                return self.send_json(200, STATE["traces"])
         self.send_json(404, {"error": "not found"})
 
     def do_POST(self) -> None:  # noqa: N802
         raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        if self.path == "/_traces_mark":  # start a new group of trace records (one agent turn)
+            with LOCK:
+                STATE["mark"] += 1
+            return self.send_json(200, {"mark": STATE["mark"]})
+        if self.path != "/_reset":
+            with LOCK:
+                STATE["traces"].append({"path": self.path.split("?")[0][:60], "id": self.headers.get("x-traceability-id"),
+                                        "sid": self.headers.get("x-traceability-session-id"),
+                                        "ua": self.headers.get("User-Agent"),
+                                        "mark": STATE["mark"]})
         if self.path == "/_reset":
             with LOCK:
-                STATE["llm_requests"].clear(); STATE["bureau_calls"].clear()
+                STATE["llm_requests"].clear(); STATE["bureau_calls"].clear(); STATE["traces"].clear()
             return self.send_json(200, {"ok": True})
         try:
             body = json.loads(raw or b"{}")

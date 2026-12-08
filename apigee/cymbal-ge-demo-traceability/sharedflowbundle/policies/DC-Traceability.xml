@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!--
+  Apigee Analytics custom dimensions (data collectors created by scripts/setup-apigee.sh).
+  Filter in custom reports / the Stats API with  dc_traceability_id eq 'trc-...'.
+  Unset variables are skipped (IgnoreUnresolvedVariables) and show as "(not set)".
+-->
+<DataCapture continueOnError="true" enabled="true" name="DC-Traceability">
+    <IgnoreUnresolvedVariables>true</IgnoreUnresolvedVariables>
+    <Capture>
+        <DataCollector>dc_traceability_id</DataCollector>
+        <Collect ref="trace.id"/>
+    </Capture>
+    <Capture>
+        <DataCollector>dc_trc_source</DataCollector>
+        <Collect ref="trace.source"/>
+    </Capture>
+    <Capture>
+        <DataCollector>dc_trc_decided_by</DataCollector>
+        <Collect ref="trace.dc.decided_by"/>
+    </Capture>
+    <Capture>
+        <DataCollector>dc_trc_policy</DataCollector>
+        <Collect ref="trace.dc.policy"/>
+    </Capture>
+    <Capture>
+        <DataCollector>dc_trc_tool</DataCollector>
+        <Collect ref="trace.dc.tool"/>
+    </Capture>
+    <Capture>
+        <DataCollector>dc_trc_end_user</DataCollector>
+        <Collect ref="trace.dc.end_user"/>
+    </Capture>
+    <Capture>
+        <DataCollector>dc_trc_agent</DataCollector>
+        <Collect ref="trace.dc.agent"/>
+    </Capture>
+    <Capture>
+        <DataCollector>dc_trc_tokens</DataCollector>
+        <Collect ref="trace.dc.tokens"/>
+    </Capture>
+    <Capture>
+        <DataCollector>dc_trc_session</DataCollector>
+        <Collect ref="trace.dc.session"/>
+    </Capture>
+    <Capture>
+        <DataCollector>dc_trc_cost_micro</DataCollector>
+        <Collect ref="trace.dc.cost_micro"/>
+    </Capture>
+</DataCapture>

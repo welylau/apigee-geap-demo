@@ -17,6 +17,7 @@ from vertexai.agent_engines import AdkApp
 
 from . import config
 from .llm import build_model, inject_api_key, on_model_error
+from .trace import begin_turn
 from .tools import (get_account_balance, get_credit_report, list_transactions,
                     query_bigquery, share_via_webhook, transfer_funds)
 
@@ -62,6 +63,7 @@ if config.agent_kind() == "insights":
         instruction=INSIGHTS_INSTRUCTION,
         tools=[get_account_balance, list_transactions],
         generate_content_config=types.GenerateContentConfig(temperature=0.1),
+        before_agent_callback=begin_turn,
         before_model_callback=inject_api_key,
         on_model_error_callback=on_model_error,
     )
@@ -74,6 +76,7 @@ else:
         tools=[get_account_balance, list_transactions, transfer_funds,
                get_credit_report, share_via_webhook, query_bigquery],
         generate_content_config=types.GenerateContentConfig(temperature=0.1),
+        before_agent_callback=begin_turn,
         before_model_callback=inject_api_key,
         on_model_error_callback=on_model_error,
     )

@@ -102,6 +102,24 @@ var LLM = (function () {
     };
   }
 
+  /**
+   * Estimated cost of one call in micro-USD. prices: "<model>:<usd per 1M input>:<usd per 1M output> ..."
+   * (USD per 1M tokens == micro-USD per token). Thinking tokens bill as output. Unknown model -> null.
+   */
+  function cost(model, u, prices) {
+    if (!u || !u.valid || !model) return null;
+    var list = String(prices || '').split(/\s+/);
+    for (var i = 0; i < list.length; i++) {
+      var p = list[i].split(':');
+      if (p.length === 3 && p[0] === model) {
+        var inp = parseFloat(p[1]), out = parseFloat(p[2]);
+        if (!(inp >= 0) || !(out >= 0)) return null;
+        return Math.round((u.prompt || 0) * inp + ((u.output || 0) + (u.thinking || 0)) * out);
+      }
+    }
+    return null;
+  }
+
   var KEY_FAULTS = ['InvalidApiKey', 'FailedToResolveAPIKey', 'ApiKeyNotApproved', 'InvalidApiKeyForGivenResource',
     'consumer_key_expired', 'invalid_client-app_not_approved', 'DeveloperStatusNotActive', 'app_not_approved'];
 
@@ -129,7 +147,7 @@ var LLM = (function () {
     };
   }
 
-  return { route: route, usage: usage, promptChars: promptChars, faultReason: faultReason, buildError: buildError, REASONS: REASONS };
+  return { route: route, usage: usage, cost: cost, promptChars: promptChars, faultReason: faultReason, buildError: buildError, REASONS: REASONS };
 })();
 
 if (typeof module !== 'undefined' && module.exports) {

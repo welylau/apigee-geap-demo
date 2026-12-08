@@ -11,9 +11,11 @@
 #   bureau: 401s, handshake passthrough (initialize/notifications/tools/list), S5 paid quota: 3 tools/call ok
 #           with handshake calls interleaved (not counted), 4th tools/call -> 429 credit-bureau-quota, handshake
 #           still allowed afterwards; CUST-666 response body passes through unmodified (S3 needs it)
+#   trace : x-traceability-id echoed on success AND rejections (401/403/405), missing -> Apigee-minted "-g" id,
+#           invalid -> replaced (never echoed), partner "-p" kept; shared flow cymbal-ge-demo-traceability deployed
 #   extproc: OPT-IN (--with-extproc) read-only management checks of the optional ext-proc env
 #
-# Usage: ./scripts/test-apigee.sh [--s6] [--with-extproc] [--only token|mcp|llm|bureau|extproc]
+# Usage: ./scripts/test-apigee.sh [--s6] [--with-extproc] [--only token|mcp|llm|bureau|trace|extproc]
 # Note: the bureau quota is a 1-minute rolling window per app (same agent app as the demo): wait 1 min after
 #       this test before running S5 live, and 1 min between runs of this test.
 # Env: APIGEE_HOST (default YOUR_APIGEE_HOST), PROJECT_ID, APIGEE_ENV, EXTPROC_ENV
@@ -86,7 +88,7 @@ run() { if [ -n "$ONLY" ]; then [ "$ONLY" = "$1" ]; elif [ "$1" = extproc ]; the
 # ---------------------------------------------------------------- token
 if run token || run mcp; then
   echo "🔑 cymbal-ge-demo-token"
-  ALICE="$(json "{'user':'rm-alice'}" alice)"; BOB="$(json "{'user':'teller-bob'}" bob)"
+  ALICE="$(json "{'user':'rm-alice','actor':'rm-agent'}" alice)"; BOB="$(json "{'user':'teller-bob','actor':'rm-agent'}" bob)"
   req t1 POST "$BASE/token" none "$ALICE"; check "no x-api-key -> 401" 401 invalid-api-key
   req t2 POST "$BASE/token" partner "$ALICE"; check "partner key (not on webui product) -> 401" 401 invalid-api-key
   req t3 POST "$BASE/token" webui "$(json "{'user':'mallory'}" mallory)"; check "unknown user -> 400" 400 unknown-user
@@ -187,6 +189,49 @@ if run bureau; then
   req s5-4 POST "$B" agent "$(tool 414 get_credit_report "{'customer_id':'CUST-104'}")"
   check "lookup 4 within 1 min -> 429 credit-bureau-quota" 429 credit-bureau-quota "b['id']==414 and b['error']['code']==-32001 and b['error']['data']=={'decided_by':'apigee','policy':'credit-bureau-quota'}"
   req s5-h3 POST "$B" agent "$LIST"; check "tools/list after quota exhausted -> 200 (handshake free)" 200 allow
+fi
+
+# ---------------------------------------------------------------- traceability (shared flow + DataCapture)
+if run trace; then
+  echo "🧵 x-traceability-id (cymbal-ge-demo-traceability)"
+  TID="trc-$(date -u +%Y%m%d)-$(python3 -c 'import secrets,string; print("".join(secrets.choice(string.ascii_lowercase+string.digits) for _ in range(10)))')"
+  printf 'x-traceability-id: %s\n' "$TID" > "$TMP/x-trc"
+  printf 'x-traceability-id: %s-p\n' "$TID" > "$TMP/x-trc-p"
+  printf 'x-traceability-id: %s\n' "<script>alert(1)</script>" > "$TMP/x-trc-bad"
+  tcheck() { # tcheck NAME EXPECTED_STATUS ECHO_REGEX
+    local got; got="$(hdr x-traceability-id)"
+    if [ "$STATUS" = "$2" ] && printf '%s' "$got" | grep -Eq "$3"; then PASS=$((PASS+1)); printf '  ✅ %-58s %s %s\n' "$1" "$STATUS" "$got"
+    else FAIL=$((FAIL+1)); printf '  ❌ %-58s status %s, x-traceability-id %s\n' "$1" "$STATUS" "${got:-<none>}"; fi
+  }
+  ALICE_T="$(json "{'user':'rm-alice','actor':'rm-agent'}" alice_t)"
+  req x1 POST "$BASE/token" webui "$ALICE_T" "$TMP/x-trc"; tcheck "token 200 echoes the client id" 200 "^${TID}\$"
+  req x2 POST "$BASE/token" webui "$ALICE_T"; tcheck "missing id -> Apigee-minted -g id" 200 '^trc-[0-9]{8}-[a-z0-9]{10}-g$'
+  req x3 POST "$BASE/token" webui "$ALICE_T" "$TMP/x-trc-bad"; tcheck "invalid id replaced, never echoed" 200 '^trc-[0-9]{8}-[a-z0-9]{10}-g$'
+  printf 'x-traceability-id: %s\n' "trc-acme-q4-demo-01" > "$TMP/x-trc-custom"
+  req x3b POST "$BASE/token" webui "$ALICE_T" "$TMP/x-trc-custom"; tcheck "user-typed id (trc- + 6-40 of a-z 0-9 -) kept" 200 '^trc-acme-q4-demo-01$'
+  printf 'x-traceability-id: %s\n' "trc-ab" > "$TMP/x-trc-short"
+  req x3c POST "$BASE/token" webui "$ALICE_T" "$TMP/x-trc-short"; tcheck "too-short id replaced" 200 '^trc-[0-9]{8}-[a-z0-9]{10}-g$'
+  req x4 POST "$BASE/mcp/banking" bad "$(rpc 91 tools/list '{}')" "$TMP/x-trc"; tcheck "MCP 401 (fault rule) still echoes the id" 401 "^${TID}\$"
+  req x5 POST "$BASE/mcp/banking" partner "$(tool 92 transfer_funds "{'from_account':'1','to_account':'2','amount':5}")" "$TMP/x-trc-p"
+  tcheck "partner 403 tool-not-in-product keeps the -p id" 403 "^${TID}-p\$"
+  req x6 GET "$BASE/llm/v1/x" none "" "$TMP/x-trc"; tcheck "LLM 405 echoes the id" 405 "^${TID}\$"
+  code=$(curl -sS -o "$TMP/out" -w '%{http_code}' -H "Authorization: Bearer $(gcloud auth application-default print-access-token 2>/dev/null)" \
+    "https://apigee.googleapis.com/v1/organizations/${APIGEE_ORG}/environments/${APIGEE_ENV}/sharedflows/cymbal-ge-demo-traceability/deployments" 2>/dev/null)
+  if [ "$code" = 200 ] && grep -q '"revision"' "$TMP/out"; then PASS=$((PASS+1)); echo "  ✅ shared flow cymbal-ge-demo-traceability deployed in $APIGEE_ENV"
+  else FAIL=$((FAIL+1)); echo "  ❌ shared flow deployment not found (HTTP $code)"; fi
+  # live call log (ML-Trace-Log in PostClientFlow): one Cloud Logging entry per call, including rejections
+  n=0; SINCE="$(python3 -c 'import datetime; print((datetime.datetime.now(datetime.timezone.utc)-datetime.timedelta(minutes=10)).strftime("%Y-%m-%dT%H:%M:%SZ"))')"
+  for _ in 1 2 3 4 5 6; do  # always bound the time range: an unbounded entries:list can return an empty first page
+    sleep 5
+    n=$(curl -sS -X POST -H "Authorization: Bearer $(gcloud auth application-default print-access-token 2>/dev/null)" \
+      -H "x-goog-user-project: ${PROJECT_ID}" -H "Content-Type: application/json" https://logging.googleapis.com/v2/entries:list \
+      -d "{\"resourceNames\":[\"projects/${APIGEE_ORG}\"],\"pageSize\":50,\"filter\":\"logName=\\\"projects/${APIGEE_ORG}/logs/cymbal-ge-demo-trace\\\" AND jsonPayload.traceability_id=\\\"${TID}\\\" AND timestamp>=\\\"${SINCE}\\\"\"}" 2>/dev/null \
+      | python3 -c 'import json,sys; es=json.load(sys.stdin).get("entries",[]); print(len(es) if all(isinstance(e.get("jsonPayload",{}).get("status"),(int,float)) for e in es) else 0)' 2>/dev/null || echo 0)
+    [ "${n:-0}" -ge 3 ] && break
+  done
+  if [ "${n:-0}" -ge 3 ]; then PASS=$((PASS+1)); echo "  ✅ live call log: $n Cloud Logging entries for $TID (200, 401 and 405 calls)"
+  else FAIL=$((FAIL+1)); echo "  ❌ live call log: expected >= 3 entries for $TID in log cymbal-ge-demo-trace, found ${n:-0}"; fi
+  echo "  ℹ️  Apigee Analytics for $TID lands in a few minutes: Audit Log → Traceability or custom report 'Cymbal GE Demo - Traceability'"
 fi
 
 # ---------------------------------------------------------------- extproc (OPT-IN, management plane, read-only)

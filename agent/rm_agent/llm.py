@@ -35,7 +35,7 @@ from google.adk.models.llm_response import LlmResponse
 from google.auth import credentials as ga_credentials
 from google.genai import types
 
-from . import config
+from . import config, trace
 from .mcp_client import classify
 
 log = logging.getLogger("cymbal.rm_agent")
@@ -78,8 +78,7 @@ def build_model() -> Gemini:
 
 
 def inject_api_key(callback_context: CallbackContext, llm_request: LlmRequest) -> None:
-    """before_model_callback: add x-api-key for the Apigee LLM proxy."""
-    del callback_context
+    """before_model_callback: add x-api-key (+ x-traceability-id of this turn) for the Apigee LLM proxy."""
     key = config.api_key()
     if not key:
         log.warning("CYMBAL_AGENT_API_KEY is not set; Apigee will reject the LLM call")
@@ -90,6 +89,11 @@ def inject_api_key(callback_context: CallbackContext, llm_request: LlmRequest) -
     headers = dict(llm_request.config.http_options.headers or {})
     if key:
         headers["x-api-key"] = key
+    headers.update(trace.headers(callback_context))
+    tid = trace.current(callback_context)
+    if tid:
+        headers["User-Agent"] = trace.user_agent(tid)  # the genai SDK prepends its own product tokens
+        trace.emit("llm_request", callback_context, target="apigee-llm", model=config.llm_model())
     llm_request.config.http_options.headers = headers
     return None
 
@@ -122,7 +126,7 @@ def on_model_error(callback_context: CallbackContext, llm_request: LlmRequest,
     e.g. "decided_by=apigee policy=llm-token-budget" (S6) or
          "decided_by=agent-gateway policy=egress-not-authorized".
     """
-    del callback_context, llm_request
+    del llm_request
     status, headers, raw = _error_parts(error)
     if status == 0:
         return None  # not an HTTP API error (e.g. cancellation) -> default handling
@@ -130,6 +134,7 @@ def on_model_error(callback_context: CallbackContext, llm_request: LlmRequest,
     policy = policy or f"http-{status}"
     tag = f"decided_by={decided_by} policy={policy}"
     log.info("model call refused: status=%s %s", status, tag)
+    trace.emit("llm_refused", callback_context, target="apigee-llm", http_status=status, decided_by=decided_by, policy=policy)
     human = {
         "apigee": "The Apigee LLM gateway refused the model call",
         "agent-gateway": "Agent Gateway blocked the model call",

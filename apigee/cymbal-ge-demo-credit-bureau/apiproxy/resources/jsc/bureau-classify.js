@@ -11,5 +11,6 @@
     return;
   }
   context.setVariable('bureau.method', c.method);
+  if (c.tool) context.setVariable('bureau.tool', c.tool);
   context.setVariable('bureau.paid', c.paid ? 'true' : 'false');
 })();

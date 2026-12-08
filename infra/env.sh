@@ -91,7 +91,7 @@ export INSIGHTS_SECRET="${PREFIX}-insights-key"           # x-api-key of the Ins
 # by 02c to AGENT_PRINCIPAL_SET). Without roles/browser the SDK cannot resolve the
 # project at startup; without logging.logWriter the container writes no logs.
 # See troubleshoot-agent-gateway.md "Errors during Agent Runtime startup".
-export AGENT_IDENTITY_ROLES="roles/browser roles/serviceusage.serviceUsageConsumer roles/logging.logWriter roles/monitoring.metricWriter roles/agentregistry.viewer"
+export AGENT_IDENTITY_ROLES="roles/browser roles/serviceusage.serviceUsageConsumer roles/logging.logWriter roles/monitoring.metricWriter roles/agentregistry.viewer roles/cloudtrace.agent roles/telemetry.tracesWriter"  # cloudtrace.agent + telemetry.tracesWriter: Agent Runtime telemetry spans (OTLP)
 
 # --- local state (gitignored) ---------------------------------------------
 INFRA_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

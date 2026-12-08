@@ -3,7 +3,8 @@
 Every tool returns the DESIGN.md contract:
   {"ok": bool, "http_status": int,
    "decided_by": "apigee"|"apigee-extproc"|"agent-gateway"|"backend"|None,
-   "policy": str|None, "detail": str, "data": any}
+   "policy": str|None, "detail": str, "data": any,
+   "traceability_id": str|None}   # x-traceability-id of the turn (Apigee echo when available)
 
 Classification (first match wins):
   1. response header  x-cymbal-decided-by (+ x-cymbal-policy)      -> as stated
@@ -36,7 +37,7 @@ import urllib.error
 import urllib.request
 from typing import Any
 
-from . import config
+from . import config, trace
 
 MCP_PROTOCOL_VERSION = "2025-06-18"
 USER_AGENT = "cymbal-rm-agent/1.0"
@@ -54,7 +55,7 @@ def _ssl_context() -> ssl.SSLContext:
 def result(ok: bool, http_status: int, decided_by: str | None, policy: str | None,
            detail: str, data: Any = None) -> dict[str, Any]:
     return {"ok": ok, "http_status": int(http_status), "decided_by": decided_by,
-            "policy": policy, "detail": detail[:500], "data": data}
+            "policy": policy, "detail": detail[:500], "data": data, "traceability_id": None}
 
 
 def http_post_json(url: str, body: Any, headers: dict[str, str]) -> tuple[int, dict[str, str], bytes, str | None]:
@@ -62,7 +63,7 @@ def http_post_json(url: str, body: Any, headers: dict[str, str]) -> tuple[int, d
     data = json.dumps(body).encode()
     req = urllib.request.Request(url, data=data, method="POST")
     req.add_header("Content-Type", "application/json")
-    req.add_header("User-Agent", USER_AGENT)
+    req.add_header("User-Agent", trace.user_agent(headers.get(trace.HEADER, "")))  # id in UA: see trace.user_agent
     for k, v in headers.items():
         if v:
             req.add_header(k, v)
@@ -146,7 +147,19 @@ def classify(status: int, headers: dict[str, str], raw: bytes,
 def call_tool(url: str, tool: str, arguments: dict[str, Any],
               headers: dict[str, str] | None = None, target: str = "") -> dict[str, Any]:
     """One stateless MCP tools/call (no initialize handshake: one request per
-    tool call keeps the Apigee ext-proc quota count == number of lookups)."""
+    tool call keeps the Apigee ext-proc quota count == number of lookups).
+
+    The result carries `traceability_id`: the id Apigee echoed back
+    (x-traceability-id response header), else the one we sent."""
+    sent = (headers or {}).get(trace.HEADER, "")
+    echoed: dict[str, str] = {}
+    res = _call_tool(url, tool, arguments, headers, target, echoed)
+    res["traceability_id"] = echoed.get("id") or sent or None
+    return res
+
+
+def _call_tool(url: str, tool: str, arguments: dict[str, Any], headers: dict[str, str] | None,
+               target: str, echoed: dict[str, str]) -> dict[str, Any]:
     if not url:
         return result(False, 0, None, "not-configured", f"no URL configured for {target or tool}")
     bad = config.validate_target_url(url)
@@ -160,6 +173,9 @@ def call_tool(url: str, tool: str, arguments: dict[str, Any],
     status, rhdrs, raw, terr = http_post_json(url, msg, hdrs)
     if terr:
         return result(False, 0, None, "transport-error", terr)
+    echo = rhdrs.get(trace.HEADER, "")
+    if trace.ECHO_RE.fullmatch(echo):  # client id, or an Apigee-minted "-g" id if ours was missing/invalid
+        echoed["id"] = echo
     if not 200 <= status < 300:
         d, p, detail = classify(status, rhdrs, raw, target)
         return result(False, status, d, p, detail)

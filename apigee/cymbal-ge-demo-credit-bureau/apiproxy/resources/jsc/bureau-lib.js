@@ -40,7 +40,7 @@ var BUREAU = (function () {
     }
   }
 
-  /** -> {ok:true, method, idJson, paid:boolean} | {ok:false, reason, idJson} */
+  /** -> {ok:true, method, idJson, paid:boolean, tool} | {ok:false, reason, idJson}  (tool: traceability label only) */
   function classify(bodyText) {
     if (bodyText === null || bodyText === undefined || String(bodyText) === '') return { ok: false, reason: 'parse-error', idJson: 'null' };
     var text = String(bodyText);
@@ -56,7 +56,8 @@ var BUREAU = (function () {
     if (!method && !(hasId && (Object.prototype.hasOwnProperty.call(msg, 'result') || Object.prototype.hasOwnProperty.call(msg, 'error')))) {
       return { ok: false, reason: 'invalid-request', idJson: idJson };
     }
-    return { ok: true, method: method, idJson: idJson, paid: method === 'tools/call' };
+    var tool = method === 'tools/call' && msg.params && typeof msg.params.name === 'string' ? msg.params.name.substring(0, 64) : '';
+    return { ok: true, method: method, idJson: idJson, paid: method === 'tools/call', tool: tool };
   }
 
   var KEY_FAULTS = ['InvalidApiKey', 'FailedToResolveAPIKey', 'ApiKeyNotApproved', 'InvalidApiKeyForGivenResource',

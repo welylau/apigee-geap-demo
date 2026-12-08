@@ -111,6 +111,9 @@ def build_config(credit_bureau_url: str, class_methods: list[dict], direct: bool
             "CYMBAL_LLM_LOCATION": "global",
             "CYMBAL_BQ_PROJECT": PROJECT_ID,
             "CYMBAL_BQ_LOCATION": REGION,
+            # Agent Runtime telemetry: ADK spans -> Cloud Trace (prompt/response content is NOT captured in spans
+            # because enable_tracing is not set; see vertexai AdkApp ADK_CAPTURE_MESSAGE_CONTENT_IN_SPANS).
+            "GOOGLE_CLOUD_AGENT_ENGINE_ENABLE_TELEMETRY": "true",
         },
     }
     if direct:  # optional ext-proc variant: agent calls the Cloud Run bureau directly

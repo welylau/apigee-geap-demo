@@ -9,6 +9,10 @@
 #   4. Undeploy + delete cymbal-ge-demo-token / -mcp-banking / -llm / -credit-bureau (YOUR_APIGEE_ENV)
 #   5. Remove roles/run.invoker of the Apigee runtime SA on Cloud Run cymbal-ge-demo-credit-bureau
 #   6. KVM cymbal-ge-demo-kvm (YOUR_APIGEE_ENV)
+#   7. Traceability: shared flow cymbal-ge-demo-traceability (after the proxies that call it) and the custom
+#      report "Cymbal GE Demo - Traceability". The org-level data collectors dc_traceability_id / dc_trc_* are
+#      KEPT (historic analytics keep referencing them); delete them by hand if you really want to.
+#   7b. Cloud Trace sampling overrides of the demo proxies (the shared env traceConfig is kept, sampler OFF)
 #   Only with --with-extproc (matches setup-apigee.sh --with-extproc):
 #   X1. Undeploy + delete cymbal-ge-demo-extproc; X2. envgroup attachment + envgroup cymbal-ge-demo-extproc-grp;
 #   X3. instance attachment + environment cymbal-ge-demo-extproc
@@ -88,15 +92,15 @@ wait_op() {
     sleep 10
   done
 }
-undeploy_delete() { # PROXY ENV
-  local p="$1" env="$2" code revs r
-  code=$(api GET "/environments/${env}/apis/${p}/deployments")
+undeploy_delete() { # PROXY_OR_SHAREDFLOW ENV [apis|sharedflows]
+  local p="$1" env="$2" coll="${3:-apis}" code revs r
+  code=$(api GET "/environments/${env}/${coll}/${p}/deployments")
   revs=""
   [ "$code" = 200 ] && revs="$(python3 -c 'import json,sys; print(" ".join(d["revision"] for d in json.load(open(sys.argv[1])).get("deployments",[])))' "$TMP/body")"
   for r in $revs; do
-    code=$(api DELETE "/environments/${env}/apis/${p}/revisions/${r}/deployments"); report "$code" "$p r$r deployment in $env"
+    code=$(api DELETE "/environments/${env}/${coll}/${p}/revisions/${r}/deployments"); report "$code" "$p r$r deployment in $env"
   done
-  code=$(api DELETE "/apis/${p}"); report "$code" "proxy $p"
+  code=$(api DELETE "/${coll}/${p}"); report "$code" "$([ "$coll" = apis ] && echo proxy || echo 'shared flow') $p"
 }
 
 # 1. secrets
@@ -135,6 +139,26 @@ fi
 # 6. KVM
 if confirm "Delete KVM $KVM (holds the demo JWT secret) from $APIGEE_ENV?"; then
   code=$(api DELETE "/environments/${APIGEE_ENV}/keyvaluemaps/${KVM}"); report "$code" "KVM $KVM"
+fi
+# 7. traceability shared flow + custom report (data collectors are kept)
+if confirm "Undeploy and delete shared flow cymbal-ge-demo-traceability and the traceability custom report?"; then
+  undeploy_delete cymbal-ge-demo-traceability "$APIGEE_ENV" sharedflows
+  code=$(api GET "/reports")
+  if [ "$code" = 200 ]; then
+    for id in $(python3 -c 'import json,sys; print(" ".join(r["name"] for r in json.load(open(sys.argv[1])).get("qualifier",[]) if r.get("displayName")=="Cymbal GE Demo - Traceability"))' "$TMP/body"); do
+      code=$(api DELETE "/reports/${id}"); report "$code" "custom report $id"
+    done
+  fi
+fi
+# 7b. distributed trace overrides of the demo proxies (the env traceConfig is shared with other proxies: kept;
+#     its sampler is OFF, so nothing else is traced. Clear it by hand: DELETE .../environments/ENV/traceConfig)
+if confirm "Delete the Cloud Trace sampling overrides of ${PROXIES[*]} in $APIGEE_ENV?"; then
+  code=$(api GET "/environments/${APIGEE_ENV}/traceConfig/overrides")
+  if [ "$code" = 200 ]; then
+    for id in $(python3 -c 'import json,sys; print(" ".join(o["name"] for o in json.load(open(sys.argv[1])).get("traceConfigOverrides",[]) if o.get("apiProxy","").startswith("cymbal-ge-demo-")))' "$TMP/body"); do
+      code=$(api DELETE "/environments/${APIGEE_ENV}/traceConfig/overrides/${id}"); report "$code" "trace override $id"
+    done
+  fi
 fi
 if [ "$WITH_EXTPROC" = 1 ]; then
   # X1. ext-proc proxy

@@ -101,6 +101,13 @@
 .tour-pop-actions { display: flex; justify-content: flex-end; align-items: center; gap: 4px; margin-top: 14px; }
 .tour-pop-actions [data-act="back"] { margin-right: auto; }
 
+/* mission pop-up: drag by the header; once moved it is pinned (no arrow) until double-click resets */
+.tour-pop-head[data-drag] { cursor: grab; user-select: none; touch-action: none; position: relative; }
+.tour-pop-head .tour-exp-grip { position: static; vertical-align: middle; margin: 0 4px 0 -6px; }
+.tour-pop.tour-pinned .tour-pop-arrow { display: none; }
+.tour-pop.tour-dragging { box-shadow: 0 18px 48px rgba(15, 23, 42, .28); opacity: .96; animation: none; }
+.tour-pop.tour-dragging .tour-pop-head[data-drag] { cursor: grabbing; }
+
 /* ---------- top stepper ---------- */
 .tour-stepper {
   position: fixed; z-index: 10150; top: 66px; left: 50%; transform: translateX(-50%);
@@ -274,3 +281,10 @@
 .tour-flow li.fail { border-width: 2px; font-weight: 600; }
 
 .tour-cl-list li:focus-visible, .tour-dot:focus-visible, .tour-btn:focus-visible, .tour-choice:focus-visible { outline: 2px solid var(--google-blue); outline-offset: 2px; }
+
+/* Welcome: two tours side by side, "explore" as a slim row underneath */
+.tour-choice-wide { grid-column: 1 / -1; flex-direction: row; align-items: center; justify-content: center; gap: 12px; padding: 12px 18px; text-align: left; }
+.tour-choice-wide .tour-choice-icon { font-size: 26px; }
+.tour-choice-wide-text { display: flex; flex-direction: column; gap: 2px; }
+.tour-choice-wide .tour-choice-title { font-size: 15px; }
+.tour-welcome { width: min(820px, 100%); }

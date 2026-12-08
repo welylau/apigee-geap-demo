@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!-- Traceability (request phase): see apigee/cymbal-ge-demo-traceability. continueOnError: tracing never breaks the API. -->
+<FlowCallout continueOnError="true" enabled="true" name="FC-Trace-Request">
+    <Parameters>
+        <Parameter name="trace.phase">request</Parameter>
+    </Parameters>
+    <SharedFlowBundle>cymbal-ge-demo-traceability</SharedFlowBundle>
+</FlowCallout>

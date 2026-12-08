@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<SharedFlowBundle name="cymbal-ge-demo-traceability" revision="1">
+    <DisplayName>cymbal-ge-demo-traceability</DisplayName>
+    <Description>End-to-end traceability for the Cymbal GE demo: validates / mints x-traceability-id (request phase), echoes it and records it plus the decision (decided_by, policy, tool, end user, agent, LLM tokens) in Apigee Analytics with DataCapture (response / fault phase). Called with FlowCallout parameter trace.phase = request | response.</Description>
+    <SharedFlows>
+        <SharedFlow>default</SharedFlow>
+    </SharedFlows>
+</SharedFlowBundle>

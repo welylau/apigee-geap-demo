@@ -11,13 +11,14 @@
  *
  * Missions are declarative (tour-missions.js). Step schema: see references/tour.md in the skill.
  */
-import { MISSIONS, WELCOME, FINISH } from './tour-missions.js';
+import { MISSIONS, WELCOME, FINISH, TOURS } from './tour-missions.js';
 
 const SLUG = 'geap-apigee-demo';
 const STORE_KEY = `${SLUG}.tour.v1`;
 const HIDE_WELCOME_KEY = `${SLUG}.tour.hideWelcome`;
 const SEEN_KEY = `${SLUG}.tour.seenThisSession`;
 const EXP_POS_KEY = `${SLUG}.tour.explainerPos`;   // sessionStorage: where the user dragged the explainer
+const POP_POS_KEY = `${SLUG}.tour.popPos`;         // sessionStorage: where the user dragged the mission pop-up
 const EXP_MIN_KEY = `${SLUG}.tour.explainerMin`;   // sessionStorage: explainer minimised
 const RUN_BTN = '#runBtn';
 const RESULT_CARD = '#resultCard';
@@ -63,9 +64,16 @@ export class GuidedTour {
     const forced = new URLSearchParams(window.location.search).get('tour');
     let seen = false, hidden = false;
     try { hidden = !!localStorage.getItem(HIDE_WELCOME_KEY); seen = !!sessionStorage.getItem(SEEN_KEY); } catch { /* storage unavailable */ }
-    if (forced && forced !== '0') {
-      const idx = MISSIONS.findIndex((m) => m.id === forced);
-      if (idx >= 0) this.start(idx, !this.state.completed.length); else this.showWelcome();
+    if (forced && TOURS[forced]) {
+      this.start(0, true, forced); // ?tour=quick | ?tour=full
+    } else if (forced && forced !== '0') {
+      // ?tour=<mission id>: jump to that mission, in the tour that has it (current tour first)
+      const order = [this.state.tour, ...Object.keys(TOURS).filter((k) => k !== this.state.tour)];
+      const tour = order.find((k) => TOURS[k].missions.some((m) => m.id === forced));
+      if (tour) {
+        const fresh = tour !== this.state.tour || !this.state.completed.length;
+        this.start(TOURS[tour].missions.findIndex((m) => m.id === forced), fresh, tour);
+      } else this.showWelcome();
     } else if (this.state.active) {
       this.showStep(); // resume an in-progress tour after reload
     } else if (forced !== '0' && !hidden && !seen) {
@@ -77,17 +85,21 @@ export class GuidedTour {
   load() {
     try {
       const s = JSON.parse(localStorage.getItem(STORE_KEY) || '{}');
-      return { active: !!s.active, mission: s.mission || 0, step: s.step || 0, completed: Array.isArray(s.completed) ? s.completed : [] };
-    } catch { return { active: false, mission: 0, step: 0, completed: [] }; }
+      return { active: !!s.active, mission: s.mission || 0, step: s.step || 0, completed: Array.isArray(s.completed) ? s.completed : [],
+        tour: TOURS[s.tour] ? s.tour : 'full' };
+    } catch { return { active: false, mission: 0, step: 0, completed: [], tour: 'full' }; }
   }
   save() { try { localStorage.setItem(STORE_KEY, JSON.stringify(this.state)); } catch { /* storage unavailable */ } }
-  get mission() { return MISSIONS[this.state.mission]; }
+  /** The tour being walked (quick | full) and its ordered missions. */
+  get tour() { return TOURS[this.state?.tour] || TOURS.full; }
+  get M() { return this.tour.missions || MISSIONS; }
+  get mission() { return this.M[this.state.mission]; }
   get step() { return this.mission?.steps[this.state.step]; }
   stepTarget(s) { return s?.target || (s?.scenario ? `[data-scenario="${s.scenario}"]` : null); }
 
   // ------------------------------------------------------------------ DOM
   build() {
-    const main = MISSIONS.filter((m) => !m.bonus).length;
+    const main = this.M.filter((m) => !m.bonus).length;
     const W = WELCOME || {};
     const root = document.createElement('div');
     root.className = 'tour-root';
@@ -98,17 +110,20 @@ export class GuidedTour {
           <h2 id="tourWelcomeTitle">${esc(W.title || 'Welcome')}</h2>
           <p class="tour-welcome-sub">${esc(W.subtitle || '')}</p>
           <div class="tour-choice-grid">
-            <button type="button" class="tour-choice selected" data-choice="tour">
-              <span class="tour-choice-badge">Recommended</span>
-              <span class="tour-choice-icon">🗺️</span>
-              <span class="tour-choice-title">Guided Tour</span>
-              <span class="tour-choice-meta">${main} short missions${MISSIONS.length > main ? ' + bonus' : ''} · about ${esc(W.minutes || 5)} min</span>
-              <ul class="tour-choice-list">${(W.bullets || []).map((b) => `<li>${esc(b)}</li>`).join('')}</ul>
-            </button>
-            <button type="button" class="tour-choice" data-choice="explore">
+            ${Object.entries(TOURS).map(([key, t], n) => `
+            <button type="button" class="tour-choice ${n === 0 ? 'selected' : ''}" data-choice="${esc(key)}">
+              ${t.badge ? `<span class="tour-choice-badge">${esc(t.badge)}</span>` : ''}
+              <span class="tour-choice-icon">${esc(t.icon || '🗺️')}</span>
+              <span class="tour-choice-title">${esc(t.label)}</span>
+              <span class="tour-choice-meta">${t.missions.length} missions · about ${esc(t.minutes || 5)} min</span>
+              <ul class="tour-choice-list">${(t.bullets || []).map((b) => `<li>${esc(b)}</li>`).join('')}</ul>
+            </button>`).join('')}
+            <button type="button" class="tour-choice tour-choice-wide" data-choice="explore">
               <span class="tour-choice-icon">🧭</span>
-              <span class="tour-choice-title">Explore on my own</span>
-              <span class="tour-choice-meta">Go straight to the scenarios. You can start the tour later from the header.</span>
+              <span class="tour-choice-wide-text">
+                <span class="tour-choice-title">Explore on my own</span>
+                <span class="tour-choice-meta">Go straight to the scenarios. You can start a tour later from the header.</span>
+              </span>
             </button>
           </div>
           <div class="tour-welcome-footer">
@@ -116,7 +131,7 @@ export class GuidedTour {
             <div class="tour-welcome-actions">
               <button type="button" class="tour-btn tour-btn-text" id="tourResumeBtn" hidden></button>
               <button type="button" class="tour-btn tour-btn-text" id="tourSkipBtn">Skip</button>
-              <button type="button" class="tour-btn tour-btn-primary" id="tourStartBtn">Start Guided Tour</button>
+              <button type="button" class="tour-btn tour-btn-primary" id="tourStartBtn">Start ${esc(Object.values(TOURS)[0].label)}</button>
             </div>
           </div>
         </div>
@@ -142,11 +157,11 @@ export class GuidedTour {
       pop: $('tourPop'), explainer: $('tourExplainer'), toast: $('tourToast'),
     });
 
-    let choice = 'tour';
+    let choice = Object.keys(TOURS)[0];
     root.querySelectorAll('.tour-choice').forEach((btn) => btn.addEventListener('click', () => {
       choice = btn.dataset.choice;
       root.querySelectorAll('.tour-choice').forEach((b) => b.classList.toggle('selected', b === btn));
-      $('tourStartBtn').textContent = choice === 'tour' ? 'Start Guided Tour' : 'Start exploring';
+      $('tourStartBtn').textContent = TOURS[choice] ? `Start ${TOURS[choice].label}` : 'Start exploring';
     }));
     this.closeWelcome = () => {
       try {
@@ -157,13 +172,90 @@ export class GuidedTour {
     };
     $('tourStartBtn').addEventListener('click', () => {
       this.closeWelcome();
-      if (choice === 'tour') this.start(0, true); else this.exit(false);
+      if (TOURS[choice]) this.start(0, true, choice); else this.exit(false);
     });
     $('tourSkipBtn').addEventListener('click', () => { this.closeWelcome(); this.exit(false); });
     $('tourResumeBtn').addEventListener('click', () => { this.closeWelcome(); this.start(this.state.mission); });
     $('tourExitBtn').addEventListener('click', () => this.exit(true));
     $('tourChecklistBtn').addEventListener('click', () => this.toggleChecklist());
     this.initFloatingExplainer();
+    this.initDraggablePop();
+  }
+
+  // ------------------------------------------------------------------ draggable mission pop-up
+  /** Drag the step pop-up by its header (or the ⠿ grip, arrow keys nudge). Once moved it stays where the user
+   *  put it for every following step (no arrow) until a double-click on the header (or Home on the grip)
+   *  snaps it back to the automatic position next to the highlighted element. */
+  initDraggablePop() {
+    const el = this.pop;
+    try { this.popPos = JSON.parse(sessionStorage.getItem(POP_POS_KEY) || 'null'); } catch { this.popPos = null; }
+    if (!(this.popPos && Number.isFinite(this.popPos.x) && Number.isFinite(this.popPos.y))) this.popPos = null;
+    let drag = null;
+    const isOtherButton = (t) => !!t.closest('button:not(.tour-exp-grip), a, input');
+    el.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 || !e.target.closest('[data-drag]') || isOtherButton(e.target)) return;
+      const r = el.getBoundingClientRect();
+      drag = { dx: e.clientX - r.left, dy: e.clientY - r.top, id: e.pointerId };
+      el.setPointerCapture(e.pointerId);
+      el.classList.add('tour-dragging');
+      e.preventDefault();
+    });
+    el.addEventListener('pointermove', (e) => {
+      if (drag && e.pointerId === drag.id) this.placePop(e.clientX - drag.dx, e.clientY - drag.dy);
+    });
+    const end = (e) => {
+      if (!drag || e.pointerId !== drag.id) return;
+      drag = null;
+      el.classList.remove('tour-dragging');
+      try { el.releasePointerCapture(e.pointerId); } catch { /* already released */ }
+      this.savePopPos();
+    };
+    el.addEventListener('pointerup', end);
+    el.addEventListener('pointercancel', end);
+    el.addEventListener('dblclick', (e) => {
+      const head = el.querySelector('[data-drag]');
+      if (!head) return;
+      const r = head.getBoundingClientRect();
+      const inHead = e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
+      const hit = document.elementFromPoint(e.clientX, e.clientY);
+      if (inHead && !(hit && isOtherButton(hit))) this.resetPopPos();
+    });
+    el.addEventListener('keydown', (e) => {
+      if (!e.target.closest('.tour-exp-grip')) return;
+      if (e.key === 'Home') { e.preventDefault(); this.resetPopPos(); return; }
+      const n = e.shiftKey ? 80 : 24;
+      const d = { ArrowLeft: [-n, 0], ArrowRight: [n, 0], ArrowUp: [0, -n], ArrowDown: [0, n] }[e.key];
+      if (!d) return;
+      e.preventDefault();
+      const r = el.getBoundingClientRect();
+      this.placePop(r.left + d[0], r.top + d[1]);
+      this.savePopPos();
+    });
+  }
+
+  /** Pin the pop-up at (x, y), clamped fully on screen. */
+  placePop(x, y) {
+    const el = this.pop, m = 8;
+    const w = el.offsetWidth, h = el.offsetHeight;
+    const left = Math.min(Math.max(m, x), Math.max(m, window.innerWidth - w - m));
+    const top = Math.min(Math.max(m, y), Math.max(m, window.innerHeight - h - m));
+    this.popPos = { x: Math.round(left), y: Math.round(top) };
+    el.classList.remove('place-right', 'place-left', 'place-bottom', 'place-top', 'place-center');
+    el.classList.add('tour-pinned');
+    el.style.left = `${this.popPos.x}px`;
+    el.style.top = `${this.popPos.y}px`;
+  }
+
+  savePopPos() {
+    if (!this.popPos) return;
+    try { sessionStorage.setItem(POP_POS_KEY, JSON.stringify(this.popPos)); } catch { /* storage unavailable */ }
+  }
+
+  resetPopPos() {
+    this.popPos = null;
+    try { sessionStorage.removeItem(POP_POS_KEY); } catch { /* storage unavailable */ }
+    this.pop.classList.remove('tour-pinned');
+    this.position();
   }
 
   // ------------------------------------------------------------------ floating explainer
@@ -315,9 +407,9 @@ export class GuidedTour {
   // ------------------------------------------------------------------ flow
   showWelcome() {
     const resume = this.root.querySelector('#tourResumeBtn');
-    const canResume = this.state.completed.length > 0 && this.state.mission < MISSIONS.length;
+    const canResume = this.state.completed.length > 0 && this.state.mission < this.M.length;
     resume.hidden = !canResume;
-    if (canResume) resume.textContent = `Resume (Mission ${this.state.mission + 1})`;
+    if (canResume) resume.textContent = `Resume ${this.tour.label} (Mission ${this.state.mission + 1})`;
     this.mode = 'idle';
     this.hideOverlays();
     this.welcome.hidden = false;
@@ -327,10 +419,11 @@ export class GuidedTour {
   /** Public: (re)open the chooser, e.g. from the header button. */
   open() { this.showWelcome(); }
 
-  start(missionIdx = 0, fresh = false) {
-    if (fresh) this.state = { active: true, mission: 0, step: 0, completed: [] };
+  start(missionIdx = 0, fresh = false, tour = null) {
+    const key = TOURS[tour] ? tour : this.state.tour;
+    if (fresh || key !== this.state.tour) this.state = { active: true, mission: 0, step: 0, completed: [], tour: key };
     this.state.active = true;
-    this.state.mission = Math.max(0, Math.min(missionIdx, MISSIONS.length - 1));
+    this.state.mission = Math.max(0, Math.min(missionIdx, this.M.length - 1));
     this.state.step = 0;
     this.save();
     this.showStep();
@@ -341,7 +434,7 @@ export class GuidedTour {
     this.save();
     this.mode = 'idle';
     this.hideOverlays();
-    if (confirmed) this.showToast('🗺️ Guided Tour paused. Reopen it any time from <b>Guided Tour</b> in the header.');
+    if (confirmed) this.showToast(`🗺️ ${esc(this.tour.label)} paused. Reopen it any time from <b>Guided Tour</b> in the header.`);
   }
 
   hideOverlays() {
@@ -405,7 +498,7 @@ export class GuidedTour {
       ? `✕ Blocked${decider ? ` by ${esc(decider)}` : ''}${detail.httpStatus ? ` · ${esc(detail.httpStatus)}` : ''}`
       : `✓ ${esc(VERDICT_LABEL[detail.verdict] || detail.verdict)}${detail.httpStatus ? ` · ${esc(detail.httpStatus)}` : ''}`;
     const policy = detail.policy || '';
-    const kicker = `MISSION ${this.state.mission + 1} OF ${MISSIONS.filter((x) => !x.bonus).length} · STEP ${this.state.step + 1}/${m.steps.length} ✓`;
+    const kicker = `MISSION ${this.state.mission + 1} OF ${this.M.filter((x) => !x.bonus).length} · STEP ${this.state.step + 1}/${m.steps.length} ✓`;
     const look = resolve(s.look, this, detail);
     renderHTML(this.explainer, `${CLOSE_BTN}${EXP_MIN_BTN}
       <div class="tour-exp-head" data-drag>${EXP_GRIP}<span class="tour-exp-kicker">${kicker}</span><h3>${esc(resolve(s.title, this))}</h3></div>
@@ -442,7 +535,7 @@ export class GuidedTour {
 
   nextMission() {
     this.closeOverlays();
-    if (this.state.mission >= MISSIONS.length - 1) return this.finish();
+    if (this.state.mission >= this.M.length - 1) return this.finish();
     this.state.mission += 1;
     this.state.step = 0;
     this.save();
@@ -454,7 +547,7 @@ export class GuidedTour {
     if (si < 0) {
       if (mi === 0) return;
       mi -= 1;
-      si = MISSIONS[mi].steps.length - 1;
+      si = this.M[mi].steps.length - 1;
     }
     this.state.mission = mi;
     this.state.step = si;
@@ -464,18 +557,20 @@ export class GuidedTour {
 
   finish() {
     this.state.active = false;
-    this.state.mission = MISSIONS.length;
+    this.state.mission = this.M.length;
     this.save();
     this.hideOverlays();
     this.closeOverlays();
     const done = this.state.completed.length;
-    const F = FINISH || {};
+    const F = this.tour.finish || FINISH || {};
+    const nextTour = TOURS[F.next] ? F.next : null;
     renderHTML(this.explainer, `${CLOSE_BTN}${EXP_MIN_BTN}
-      <div class="tour-exp-head" data-drag>${EXP_GRIP}<span class="tour-exp-kicker">Guided Tour</span><h3>🎉 Tour complete</h3></div>
-      <p class="tour-exp-text">You finished <b>${done}</b> of ${MISSIONS.length} missions. ${esc(F.lead || "You've seen Apigee:")}</p>
+      <div class="tour-exp-head" data-drag>${EXP_GRIP}<span class="tour-exp-kicker">${esc(this.tour.label)}</span><h3>🎉 ${esc(this.tour.label)} complete</h3></div>
+      <p class="tour-exp-text">You finished <b>${done}</b> of ${this.M.length} missions. ${esc(F.lead || "You've seen Apigee:")}</p>
       <ul class="tour-exp-summary">${(F.bullets || []).map((b) => `<li>${esc(b)}</li>`).join('')}</ul>
       <div class="tour-exp-actions">
-        <button type="button" class="tour-btn tour-btn-text" data-act="restart">Restart tour</button>
+        <button type="button" class="tour-btn tour-btn-text" data-act="restart">Restart</button>
+        ${nextTour ? `<button type="button" class="tour-btn tour-btn-text" data-act="nexttour">Take the ${esc(TOURS[nextTour].label)} (${TOURS[nextTour].missions.length} missions)</button>` : ''}
         <button type="button" class="tour-btn tour-btn-primary" data-act="close">Continue exploring</button>
       </div>`);
     this.mode = 'finished';
@@ -483,6 +578,8 @@ export class GuidedTour {
     this.explainer.hidden = false;
     this.afterExplainerRender();
     this.explainer.querySelector('[data-act="restart"]').onclick = () => this.start(0, true);
+    const nt = this.explainer.querySelector('[data-act="nexttour"]');
+    if (nt) nt.onclick = () => this.start(0, true, nextTour);
     this.explainer.querySelectorAll('[data-act="close"], [data-act="dismiss"]').forEach((b) => {
       b.onclick = () => { this.explainer.hidden = true; this.mode = 'idle'; };
     });
@@ -513,15 +610,15 @@ export class GuidedTour {
 
   // ------------------------------------------------------------------ render
   renderStepper() {
-    const main = MISSIONS.filter((m) => !m.bonus);
-    renderHTML(this.dots, MISSIONS.map((m, i) => {
+    const main = this.M.filter((m) => !m.bonus);
+    renderHTML(this.dots, this.M.map((m, i) => {
       const cls = this.state.completed.includes(m.id) ? 'done' : (i === this.state.mission ? 'current' : '');
       const label = m.bonus ? '★' : i + 1;
       return `${i ? '<span class="tour-dot-line"></span>' : ''}<button type="button" class="tour-dot ${cls} ${m.bonus ? 'bonus' : ''}" data-idx="${i}" title="${esc(m.title)}" aria-label="Mission ${i + 1}: ${esc(m.title)}">${cls === 'done' ? '✓' : label}</button>`;
     }).join(''));
     this.dots.querySelectorAll('.tour-dot').forEach((d) => d.addEventListener('click', () => this.start(Number(d.dataset.idx))));
     const m = this.mission;
-    this.stepperLabel.textContent = m?.bonus ? 'Guided Tour · Bonus mission' : `Guided Tour · Mission ${this.state.mission + 1}/${main.length}`;
+    this.stepperLabel.textContent = m?.bonus ? `${this.tour.label} · Bonus mission` : `${this.tour.label} · Mission ${this.state.mission + 1}/${main.length}`;
     const header = document.querySelector('header');
     if (header) this.stepper.style.top = `${Math.round(header.getBoundingClientRect().bottom) + 6}px`;
     this.stepper.hidden = false;
@@ -531,14 +628,14 @@ export class GuidedTour {
     const show = force ?? this.checklist.hidden;
     if (!show) { this.checklist.hidden = true; return; }
     const doneCount = this.state.completed.length;
-    const pct = Math.round((doneCount / MISSIONS.length) * 100);
+    const pct = Math.round((doneCount / this.M.length) * 100);
     renderHTML(this.checklist, `
       <div class="tour-cl-head">
-        <div class="tour-ring" style="--pct:${pct}"><span>${doneCount}/${MISSIONS.length}</span></div>
+        <div class="tour-ring" style="--pct:${pct}"><span>${doneCount}/${this.M.length}</span></div>
         <div><div class="tour-cl-title">Mission checklist</div><div class="tour-cl-sub">Click a mission to jump to it</div></div>
       </div>
       <ol class="tour-cl-list">
-        ${MISSIONS.map((m, i) => {
+        ${this.M.map((m, i) => {
           const st = this.state.completed.includes(m.id) ? 'done' : (i === this.state.mission ? 'current' : 'todo');
           return `<li class="${st}" data-idx="${i}" tabindex="0"><span class="tour-cl-mark">${st === 'done' ? '✓' : (m.bonus ? '★' : i + 1)}</span>
             <span class="tour-cl-name">${esc(m.title)}</span><span class="tour-cl-badge">${esc(m.badge || '')}</span></li>`;
@@ -556,7 +653,7 @@ export class GuidedTour {
     const s = this.step, m = this.mission;
     if (!s) return;
     const multi = m.steps.length > 1;
-    const kicker = `${m.bonus ? 'BONUS MISSION' : `MISSION ${this.state.mission + 1} OF ${MISSIONS.filter((x) => !x.bonus).length}`}${multi ? ` · STEP ${this.state.step + 1}/${m.steps.length}` : ''}`;
+    const kicker = `${m.bonus ? 'BONUS MISSION' : `MISSION ${this.state.mission + 1} OF ${this.M.filter((x) => !x.bonus).length}`}${multi ? ` · STEP ${this.state.step + 1}/${m.steps.length}` : ''}`;
 
     let primary = '';
     if (this.phase === 'running' && (s.kind === 'scenario' || s.done?.run || s.done?.verdict)) primary = '<button type="button" class="tour-btn tour-btn-primary" disabled>Running…</button>';
@@ -566,8 +663,10 @@ export class GuidedTour {
 
     renderHTML(this.pop, `${CLOSE_BTN}
       <span class="tour-pop-arrow"></span>
-      <div class="tour-pop-kicker">${kicker}</div>
-      <h3 class="tour-pop-title">${esc(resolve(s.title, this))}</h3>
+      <div class="tour-pop-head" data-drag>${EXP_GRIP}
+        <div class="tour-pop-kicker">${kicker}</div>
+        <h3 class="tour-pop-title">${esc(resolve(s.title, this))}</h3>
+      </div>
       <div class="tour-pop-body">${resolve(s.body, this) || ''}</div>
       ${s.expect ? `<div class="tour-expect">Expected: <b>${esc(resolve(s.expect, this))}</b></div>` : ''}
       ${this.hint ? `<div class="tour-hint">${this.hint}</div>` : ''}
@@ -598,7 +697,7 @@ export class GuidedTour {
     this.spot.hidden = true; this.dim.hidden = true;
     this.pop.hidden = true;
     this.renderStepper();
-    const next = MISSIONS[this.state.mission + 1];
+    const next = this.M[this.state.mission + 1];
     const icon = { ok: '✓', fail: '✕', skip: '–', miss: '!' };
     const ho = ex.handoff;
     const handoff = ho ? `
@@ -642,7 +741,7 @@ export class GuidedTour {
       return this.exit(true);
     }
     if (this.mode === 'explainer') {
-      this.state.mission = Math.min(this.state.mission + 1, MISSIONS.length - 1);
+      this.state.mission = Math.min(this.state.mission + 1, this.M.length - 1);
       this.state.step = 0;
       return this.exit(true);
     }
@@ -667,10 +766,12 @@ export class GuidedTour {
 
     const pw = this.pop.offsetWidth, ph = this.pop.offsetHeight;
     const vw = window.innerWidth, vh = window.innerHeight, gap = 16, pad = 12;
-    this.pop.classList.remove('place-right', 'place-left', 'place-bottom', 'place-top', 'place-center');
+    const pinned = !!this.popPos;
+    if (!pinned) this.pop.classList.remove('place-right', 'place-left', 'place-bottom', 'place-top', 'place-center', 'tour-pinned');
 
     if (!visible) {
       this.spot.hidden = true; this.dim.hidden = true;
+      if (pinned) { this.placePop(this.popPos.x, this.popPos.y); return; }
       this.pop.classList.add('place-center');
       this.pop.style.left = `${(vw - pw) / 2}px`;
       this.pop.style.top = `${Math.max(80, (vh - ph) / 2)}px`;
@@ -695,6 +796,7 @@ export class GuidedTour {
       Object.assign(dRight.style, { left: `${rt}px`, top: `${t}px`, width: `${Math.max(0, vw - rt)}px`, height: `${Math.max(0, b - t)}px` });
       this.dim.hidden = false;
     }
+    if (pinned) { this.placePop(this.popPos.x, this.popPos.y); return; } // the user moved it: keep it there
 
     const a = { left: r.left, right: r.right, top: Math.max(r.top, 0), bottom: Math.min(r.bottom, vh) };
     a.height = a.bottom - a.top; a.width = r.width;

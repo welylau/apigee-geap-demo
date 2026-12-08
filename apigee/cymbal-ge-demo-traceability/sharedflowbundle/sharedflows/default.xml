@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!--
+  cymbal-ge-demo-traceability  (shared flow; attached per proxy, NOT via an env-wide flow hook, so other
+  demos in YOUR_APIGEE_ENV are unaffected)
+    trace.phase = "request"  : JS-Trace-Request  -> trace.id / trace.source, normalized request header
+    trace.phase = "response" : JS-Trace-Response -> echo header + trace.dc.* ; DC-Traceability once per call
+  Called from: FC-Trace-Request (first request PreFlow step), FC-Trace-Response (response PostFlow and every
+  DefaultFaultRule, so rejections - 401/403/429 - are captured with their reason too).
+-->
+<SharedFlow name="default">
+    <Step>
+        <Name>JS-Trace-Request</Name>
+        <Condition>trace.phase = "request"</Condition>
+    </Step>
+    <Step>
+        <Name>JS-Trace-Response</Name>
+        <Condition>trace.phase = "response"</Condition>
+    </Step>
+    <Step>
+        <Name>DC-Traceability</Name>
+        <Condition>(trace.phase = "response") and (trace.capture_now = "true")</Condition>
+    </Step>
+</SharedFlow>

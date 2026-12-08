@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!-- Echoes x-traceability-id and prepares trace.dc.* for DC-Traceability (headers/variables only, no body access). -->
+<Javascript continueOnError="true" enabled="true" name="JS-Trace-Response" timeLimit="200">
+    <IncludeURL>jsc://trace-lib.js</IncludeURL>
+    <ResourceURL>jsc://trace-response.js</ResourceURL>
+</Javascript>

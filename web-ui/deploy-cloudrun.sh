@@ -18,6 +18,8 @@ ROOT="$(cd "$DIR/.." && pwd)"
 PROJECT_ID="${PROJECT_ID:-YOUR_PROJECT_ID}"
 REGION="${REGION:-asia-southeast1}"
 APIGEE_HOST="${APIGEE_HOST:-YOUR_APIGEE_HOST}"
+APIGEE_ORG="${APIGEE_ORG:-$PROJECT_ID}"
+APIGEE_ENV="${APIGEE_ENV:-YOUR_APIGEE_ENV}"
 SERVICE="${SERVICE:-cymbal-ge-demo-ui}"
 DOMAIN="${DOMAIN:-YOUR_UI_DOMAIN}"               # DOMAIN=none to skip mapping + DNS
 DNS_ZONE="${DNS_ZONE:-YOUR_DNS_ZONE}"
@@ -60,6 +62,13 @@ g iam service-accounts describe "$SA" >/dev/null 2>&1 || \
 # Query the RM Agent on Agent Runtime (sessions + streamQuery).
 g projects add-iam-policy-binding "$PROJECT_ID" --member="serviceAccount:$SA" \
   --role=roles/aiplatform.user --condition=None >/dev/null
+# Traceability tab: read Apigee Analytics (Stats API filtered by dc_traceability_id).
+g projects add-iam-policy-binding "$PROJECT_ID" --member="serviceAccount:$SA" \
+  --role=roles/apigee.analyticsViewer --condition=None >/dev/null
+# Audit Log timeline: live Apigee call log + Agent Gateway request log (Cloud Logging), BigQuery jobs by label.
+for role in roles/logging.viewer roles/bigquery.resourceViewer roles/cloudtrace.user; do
+  g projects add-iam-policy-binding "$PROJECT_ID" --member="serviceAccount:$SA" --role="$role" --condition=None >/dev/null
+done
 
 echo "▶ Secrets: $WEBUI_SECRET, $PARTNER_SECRET (must already exist)"
 for s in "$WEBUI_SECRET" "$PARTNER_SECRET"; do
@@ -81,7 +90,7 @@ echo "▶ Cloud Run deploy (source build) with IAP"
 g run deploy "$SERVICE" --source="$BUILD" --region="$REGION" \
   --service-account="$SA" --no-allow-unauthenticated --iap \
   --set-secrets="API_KEY=${WEBUI_SECRET}:latest,PARTNER_API_KEY=${PARTNER_SECRET}:latest" \
-  --set-env-vars="PROJECT_ID=${PROJECT_ID},REGION=${REGION},APIGEE_HOST=${APIGEE_HOST},AGENT_ENGINE_ID=${AGENT_ENGINE_ID},INSIGHTS_ENGINE_ID=${INSIGHTS_ENGINE_ID},PROJECT_NUMBER=${PROJECT_NUMBER}" \
+  --set-env-vars="PROJECT_ID=${PROJECT_ID},REGION=${REGION},APIGEE_HOST=${APIGEE_HOST},AGENT_ENGINE_ID=${AGENT_ENGINE_ID},INSIGHTS_ENGINE_ID=${INSIGHTS_ENGINE_ID},PROJECT_NUMBER=${PROJECT_NUMBER},APIGEE_ORG=${APIGEE_ORG},APIGEE_ENV=${APIGEE_ENV}" \
   --min-instances=1 --max-instances=1 --cpu=1 --memory=512Mi --timeout=300 \
   --labels=app=cymbal-ge-demo,managed-by=deploy-cloudrun
 

@@ -36,3 +36,10 @@ terraform.tfstate*
 docs/PLAN.md
 docs/DESIGN.md
 .sanitize.map.example
+
+# --- walkthrough video: outputs stay local (frames show real project values) ---
+videos/*.mp4
+videos/recorder/out*/
+videos/recorder/tts-cache/
+videos/recorder/node_modules/
+videos/recorder/storyboard.v*.js

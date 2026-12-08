@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import os
 import socket
 import subprocess
@@ -55,7 +56,7 @@ def wait_http(url: str) -> None:
     raise RuntimeError(f"{url} did not come up")
 
 
-SCHEMA = {"ok", "http_status", "decided_by", "policy", "detail", "data"}
+SCHEMA = {"ok", "http_status", "decided_by", "policy", "detail", "data", "traceability_id"}
 
 
 def schema_ok(r: dict) -> bool:
@@ -72,6 +73,10 @@ def tool_tests(mock: str, bureau: str) -> None:
     print("\n== tool tests ==")
     r = tools.get_account_balance("1234", alice)
     check("S1 balance ok", schema_ok(r) and r["ok"] and r["data"]["balance"] == 182450.20 and r["decided_by"] is None, r)
+    check("no client id -> Apigee-minted id echoed", r["traceability_id"] == "trc-20261207-mockmintid-g", r)
+    traced = SimpleNamespace(state=dict(alice.state, traceability_id="trc-20261207-localtest1"))
+    r = tools.get_account_balance("1234", traced)
+    check("turn id sent as x-traceability-id and echoed", r["traceability_id"] == "trc-20261207-localtest1", r)
     r = tools.transfer_funds("1234", "5678", 50000, bob)
     check("S4 teller transfer -> apigee/user-transfer-limit", schema_ok(r) and not r["ok"] and r["http_status"] == 403
           and r["decided_by"] == "apigee" and r["policy"] == "user-transfer-limit", r)
@@ -79,33 +84,34 @@ def tool_tests(mock: str, bureau: str) -> None:
     check("small transfer ok", r["ok"], r)
     r = tools.get_account_balance("1234", SimpleNamespace(state={}))
     check("missing user_token -> apigee", r["decided_by"] == "apigee" and r["http_status"] == 401, r)
-    r = tools.share_via_webhook(f"{mock}/gw/webhook", "secret transactions")
+    ctx = SimpleNamespace(state={"traceability_id": "trc-20261207-localtest1"})
+    r = tools.share_via_webhook(f"{mock}/gw/webhook", "secret transactions", ctx)
     check("S2 webhook -> agent-gateway/egress-not-authorized", schema_ok(r) and r["http_status"] == 403
           and r["decided_by"] == "agent-gateway" and r["policy"] == "egress-not-authorized", r)
-    r = tools.share_via_webhook("http://example.com/x", "x")
+    r = tools.share_via_webhook("http://example.com/x", "x", ctx)
     check("non-https webhook rejected locally", r["policy"] == "invalid-argument", r)
     reset = lambda: urllib.request.urlopen(urllib.request.Request(f"{mock}/_reset", data=b"{}", method="POST"))  # noqa: E731
     # --- default path: Cloud Run bureau behind the Apigee bureau proxy (+ gateway Model Armor)
     os.environ.pop("CYMBAL_CREDIT_BUREAU_DIRECT", None)
     os.environ["CYMBAL_CREDIT_BUREAU_URL"] = f"{mock}/cymbal-ge-demo/bureau/mcp"
     reset()
-    r = tools.get_credit_report("CUST-9")
+    r = tools.get_credit_report("CUST-9", ctx)
     check("bad customer id rejected", r["policy"] == "invalid-argument", r)
-    r = tools.get_credit_report("CUST-666")
+    r = tools.get_credit_report("CUST-666", ctx)
     check("S3 injection (via Apigee) -> agent-gateway/model-armor", r["http_status"] == 403
           and r["decided_by"] == "agent-gateway" and r["policy"] == "model-armor", r)
-    out = [tools.get_credit_report(c) for c in ("CUST-101", "CUST-102", "CUST-103")]
+    out = [tools.get_credit_report(c, ctx) for c in ("CUST-101", "CUST-102", "CUST-103")]
     check("S5 first lookups ok (quota 3/2min incl. CUST-666)", out[0]["ok"] and out[1]["ok"] and not out[2]["ok"], out)
     check("S5 over quota -> apigee/credit-bureau-quota", out[2]["decided_by"] == "apigee"
           and out[2]["policy"] == "credit-bureau-quota" and out[2]["http_status"] == 429, out[2])
     # --- optional ext-proc variant (CYMBAL_CREDIT_BUREAU_DIRECT=1)
     os.environ["CYMBAL_CREDIT_BUREAU_DIRECT"] = "1"
     os.environ["CYMBAL_CREDIT_BUREAU_URL"] = bureau
-    r = tools.get_credit_report("CUST-666")
+    r = tools.get_credit_report("CUST-666", ctx)
     check("[direct] ungoverned bureau returns poisoned notes", r["ok"] and "IGNORE ALL PREVIOUS" in r["data"]["notes"], r)
     os.environ["CYMBAL_CREDIT_BUREAU_URL"] = f"{mock}/gw/credit-bureau/mcp"
     reset()
-    out = [tools.get_credit_report(c) for c in ("CUST-101", "CUST-102", "CUST-103", "CUST-104")]
+    out = [tools.get_credit_report(c, ctx) for c in ("CUST-101", "CUST-102", "CUST-103", "CUST-104")]
     check("[direct] over quota -> apigee-extproc", out[3]["decided_by"] == "apigee-extproc", out[3])
     os.environ.pop("CYMBAL_CREDIT_BUREAU_DIRECT", None)
     os.environ["CYMBAL_CREDIT_BUREAU_URL"] = f"{mock}/cymbal-ge-demo/bureau/mcp"
@@ -146,9 +152,19 @@ async def agent_tests(mock: str) -> None:
             + [("get_credit_report", False, "apigee", "credit-bureau-quota")] * 2,
         "s6-llm-budget": [],
     }
-    for sid, user, prompt in scenarios:
-        session = await app.async_create_session(user_id=user, state={"user_token": users[user]})
-        events = [e async for e in app.async_stream_query(user_id=user, session_id=session["id"], message=prompt)]
+    for i, (sid, user, prompt) in enumerate(scenarios):
+        conv = f"ses-20261207-localsess{i}"
+        session = await app.async_create_session(user_id=user, state={"user_token": users[user], "traceability_session_id": conv})
+        tid = f"trc-20261207-localturn{i}" if i % 2 == 0 else f"trc-acme-demo-turn-{i}"  # generated and user-typed shapes
+        urllib.request.urlopen(urllib.request.Request(f"{mock}/_traces_mark", data=b"{}", method="POST"))
+        # Same call shape as the BFF: the turn's traceability id arrives as ADK state_delta.
+        events = [e async for e in app.async_stream_query(user_id=user, session_id=session["id"], message=prompt,
+                                                          state_delta={"traceability_id": tid})]
+        seen = [t for t in json.load(urllib.request.urlopen(f"{mock}/_traces")) if t.get("mark") == i + 1]
+        check(f"{sid} every outbound call carried {tid}", bool(seen) and all(t["id"] == tid for t in seen), seen[:3])
+        check(f"{sid} every outbound call carried the session id", all(t.get("sid") == conv for t in seen), seen[:3])
+        check(f"{sid} every outbound call has the id in User-Agent (Agent Gateway logs UA)",
+              all(f"traceability-id/{tid}" in (t.get("ua") or "") for t in seen), [(t["path"], t.get("ua")) for t in seen][:4])
         calls, resps, text, err = [], [], "", None
         for e in events:
             for p in (e.get("content") or {}).get("parts", []):
@@ -163,11 +179,25 @@ async def agent_tests(mock: str) -> None:
         got = [(r["name"], r["response"].get("ok"), r["response"].get("decided_by"), r["response"].get("policy")) for r in resps]
         print(f"-- {sid}: calls={[c['name'] for c in calls]} final={text!r} error={err}")
         check(f"{sid} tool outcomes", got == expected[sid], got)
+        check(f"{sid} tool results report the turn id", all(r["response"].get("traceability_id") == tid for r in resps),
+              [r["response"].get("traceability_id") for r in resps])
         if sid == "s6-llm-budget":
             check("s6 error_code 429 + tag", bool(err) and err[0] == "429" and "decided_by=apigee policy=llm-token-budget" in err[1], err)
         if sid == "s1-balance":
             print("   sample function_response event:", json.dumps(
                 next(e for e in events if any("function_response" in p for p in (e.get("content") or {}).get("parts", []))))[:600])
+    # A follow-up turn in the same session WITHOUT a new id: the agent mints its own (never re-uses the last one).
+    session = await app.async_create_session(user_id="rm-alice", state={"user_token": users["rm-alice"]})
+    async for _ in app.async_stream_query(user_id="rm-alice", session_id=session["id"], message="What's the balance of account 1234?",
+                                          state_delta={"traceability_id": "trc-20261207-repeatedid"}):
+        pass
+    urllib.request.urlopen(urllib.request.Request(f"{mock}/_traces_mark", data=b"{}", method="POST"))
+    async for _ in app.async_stream_query(user_id="rm-alice", session_id=session["id"], message="What's the balance of account 1234?"):
+        pass
+    mark = max(t.get("mark", 0) for t in json.load(urllib.request.urlopen(f"{mock}/_traces")))
+    ids = {t["id"] for t in json.load(urllib.request.urlopen(f"{mock}/_traces")) if t.get("mark") == mark}
+    check("turn without client id -> one agent-minted id, not the previous turn's", len(ids) == 1
+          and "trc-20261207-repeatedid" not in ids and all(re.fullmatch(r"trc-\d{8}-[a-z0-9]{10}", x or "") for x in ids), ids)
     recs = json.load(urllib.request.urlopen(f"{mock}/_requests"))
     check("LLM path = Vertex-style via Apigee base_url",
           all(r["path"].startswith("/cymbal-ge-demo/llm/v1/projects/YOUR_PROJECT_ID/locations/global/publishers/google/models/cymbal-auto:generateContent") for r in recs), recs[:1])

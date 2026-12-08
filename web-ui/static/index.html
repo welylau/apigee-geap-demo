@@ -94,6 +94,20 @@
               </div>
               <textarea class="prompt-textarea" id="promptInput" maxlength="4000" placeholder="Pick a scenario or type a prompt for the RM Agent…"></textarea>
               <div class="preset-sub" id="scenarioExpect"></div>
+              <div class="scenario-explainer-row" id="scenarioExplainerRow" hidden></div>
+            </div>
+            <!-- The client defines the traceability id of the next turn: auto-generated, editable -->
+            <div class="form-group trc-field" id="trcField">
+              <div class="label-row">
+                <label class="form-label" for="trcInput">🧵 Traceability id <span class="trc-field-header">x-traceability-id</span></label>
+                <button type="button" class="trc-regen-btn" id="trcRegenBtn" title="Generate a new id">🔄 New</button>
+              </div>
+              <div class="trc-input-row">
+                <input type="text" class="trc-input" id="trcInput" maxlength="44" spellcheck="false" autocomplete="off" autocapitalize="off"
+                       aria-describedby="trcInputHint" placeholder="trc-20261207-7kq2m9x4ab">
+                <button type="button" class="trc-copy-btn" id="trcCopyFieldBtn" title="Copy this id to the clipboard">📋 Copy</button>
+              </div>
+              <div class="trc-input-hint" id="trcInputHint">Sent with this turn. Edit it to use your own id.</div>
             </div>
             <div class="action-btn-group" style="margin-top:12px">
               <button type="button" class="btn btn-primary" id="runBtn" style="flex:1">
@@ -161,6 +175,14 @@
                   <div class="verdict-title" id="verdictTitle">Waiting for a request</div>
                   <div class="verdict-desc" id="verdictDesc">Pick a scenario on the left and press Send.</div>
                 </div>
+              </div>
+
+              <!-- x-traceability-id of the last run: one id for the whole agent turn (filled by app.js) -->
+              <div class="trc-chip-row" id="trcChipRow" hidden>
+                <span class="trc-chip-label">🧵 x-traceability-id</span>
+                <code class="trc-chip-id" id="trcChipId">—</code>
+                <button type="button" class="trc-regen-btn" id="trcChipCopyBtn" title="Copy this id to the clipboard">📋 Copy</button>
+                <button type="button" class="inline-link-btn" id="trcChipOpen">Follow it in the Audit Log →</button>
               </div>
 
               <!-- Who acted: the agent's own Agent Identity and the on-behalf-of delegation (filled by app.js) -->
@@ -232,6 +254,12 @@
 
               <div class="pg-chat-scroll" id="pgChatList" aria-live="polite"></div>
 
+              <div class="pg-trc-row">
+                <label for="pgTrcInput">🧵 x-traceability-id for the next turn</label>
+                <input type="text" class="trc-input" id="pgTrcInput" maxlength="44" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="trc-20261207-7kq2m9x4ab">
+                <button type="button" class="trc-regen-btn" id="pgTrcCopyBtn" title="Copy this id to the clipboard">📋</button>
+                <button type="button" class="trc-regen-btn" id="pgTrcRegenBtn" title="Generate a new id">🔄</button>
+              </div>
               <div class="pg-composer">
                 <label class="sr-only" for="pgInput">Message RM Agent</label>
                 <textarea class="pg-input" id="pgInput" rows="2" maxlength="4000" placeholder="Ask the RM Agent a question or follow-up in this session (Enter to send, Shift+Enter for newline)…"></textarea>
@@ -240,6 +268,7 @@
                 </button>
               </div>
             </div>
+
           </div>
         </section>
       </div>
@@ -266,7 +295,7 @@
             <h2 id="adminDrawerTitle">Audit Log</h2>
             <span class="admin-badge">geap-apigee-demo</span>
           </div>
-          <span class="admin-subtitle">Every request through the gateway, newest first</span>
+          <span class="admin-subtitle">Every agent turn, newest first · follow one by its <code>x-traceability-id</code></span>
         </div>
       </div>
       <div class="admin-header-right">
@@ -275,6 +304,11 @@
       </div>
     </div>
     <div class="admin-drawer-content">
+      <div class="audit-subtabs" role="tablist" aria-label="Audit log views">
+        <button type="button" class="audit-subtab active" id="auditViewLedger" role="tab" aria-selected="true" aria-controls="auditLedgerView">📋 Request ledger</button>
+        <button type="button" class="audit-subtab" id="auditViewTrace" role="tab" aria-selected="false" aria-controls="traceabilityPane">🧵 Traceability <span class="mode-tab-pill trc-pill">Apigee Analytics</span></button>
+      </div>
+      <div id="auditLedgerView" class="audit-view" role="tabpanel" aria-labelledby="auditViewLedger">
       <div class="kpi-grid">
         <div class="kpi-card"><div class="kpi-icon blue" aria-hidden="true">📡</div><div class="kpi-data"><span class="kpi-title">Requests</span><span class="kpi-value" id="kpiRequests">0</span><span class="kpi-subtext">in this log</span></div></div>
         <div class="kpi-card"><div class="kpi-icon green" aria-hidden="true">✅</div><div class="kpi-data"><span class="kpi-title">Allowed</span><span class="kpi-value" id="kpiAllowed">0</span><span class="kpi-subtext">verdict = allowed</span></div></div>
@@ -292,11 +326,124 @@
         </div>
         <div class="table-responsive">
           <table class="data-table">
-            <thead><tr><th>Time</th><th>Scenario</th><th>HTTP</th><th>Verdict</th><th>Decided by</th><th>Latency</th></tr></thead>
-            <tbody id="auditTableBody"><tr><td colspan="6" class="empty-cell">No requests yet. Run a scenario to populate the ledger.</td></tr></tbody>
+            <thead><tr><th>Time</th><th>Scenario</th><th>HTTP</th><th>Verdict</th><th>Decided by</th><th>Latency</th><th>Traceability id</th></tr></thead>
+            <tbody id="auditTableBody"><tr><td colspan="7" class="empty-cell">No requests yet. Run a scenario to populate the ledger.</td></tr></tbody>
           </table>
         </div>
       </div>
+      </div>
+  <!-- Traceability: filter Apigee Analytics by x-traceability-id (dc_traceability_id) -->
+  <div id="traceabilityPane" class="trc-pane audit-view" role="tabpanel" aria-labelledby="auditViewTrace" hidden>
+    <div class="trc-intro">
+      <b>One id per agent turn.</b> The web UI creates <code>x-traceability-id</code>, the agent puts it on every LLM and tool call,
+      and Apigee records it with a <b>DataCapture</b> policy (<code>dc_traceability_id</code>). Filter below to follow one turn across every API.
+    </div>
+
+    <div class="trc-filter-bar">
+      <label class="sr-only" for="trcFilter">Traceability id</label>
+      <input type="search" id="trcFilter" class="search-input trc-filter-input" list="trcIdList" spellcheck="false" autocomplete="off"
+             placeholder="Filter by traceability id, e.g. trc-20261207-7kq2m9x4ab" maxlength="44">
+      <datalist id="trcIdList"></datalist>
+      <button type="button" class="btn btn-primary" id="trcShowBtn">Show</button>
+      <button type="button" class="btn btn-secondary" id="trcRefreshBtn" title="Reload recent ids">🔄</button>
+    </div>
+    <div class="trc-chips" role="group" aria-label="Filter recent ids">
+      <button type="button" class="trc-chip-filter active" data-filter="all" aria-pressed="true">All</button>
+      <button type="button" class="trc-chip-filter" data-filter="blocked" aria-pressed="false">Blocked</button>
+      <button type="button" class="trc-chip-filter" data-filter="allowed" aria-pressed="false">Allowed</button>
+      <button type="button" class="trc-chip-filter" data-filter="partner" aria-pressed="false">Partner (-p)</button>
+      <span class="trc-source-note" id="trcSourceNote">Apigee Analytics · last 24 h</span>
+    </div>
+
+    <!-- Detail for one id -->
+    <!-- One conversation (x-traceability-session-id): its turns -->
+    <section class="trc-detail trc-session" id="trcSession" hidden aria-live="polite">
+      <div class="trc-detail-head">
+        <div class="trc-detail-title">
+          <span class="trc-detail-label">🗂 conversation · dc_trc_session =</span>
+          <code id="trcSessionId">—</code>
+        </div>
+        <button type="button" class="pg-action-btn" id="trcSessionClose">Close</button>
+      </div>
+      <div class="trc-kpis">
+        <div class="metric-item"><span class="metric-label">Turns</span><span class="metric-val" id="sesKpiTurns">--</span></div>
+        <div class="metric-item highlight"><span class="metric-label">Apigee calls</span><span class="metric-val" id="sesKpiCalls">--</span></div>
+        <div class="metric-item"><span class="metric-label">Blocked by Apigee</span><span class="metric-val" id="sesKpiBlocked">--</span></div>
+        <div class="metric-item"><span class="metric-label">LLM tokens</span><span class="metric-val" id="sesKpiTokens">--</span></div>
+        <div class="metric-item"><span class="metric-label">Est. LLM cost</span><span class="metric-val" id="sesKpiCost">--</span></div>
+      </div>
+      <div class="table-responsive">
+        <table class="data-table trc-table">
+          <thead><tr><th>Turn</th><th>Traceability id</th><th>Time</th><th>Verdict</th><th>Apigee calls</th><th>Blocked</th><th>Tokens</th><th>Est. cost</th></tr></thead>
+          <tbody id="trcSessionBody"><tr><td colspan="8" class="empty-cell">—</td></tr></tbody>
+        </table>
+      </div>
+      <p class="trc-hint">Every call of every turn carries <code>x-traceability-session-id</code>; Apigee records it as <code>dc_trc_session</code>. Click a turn to open it.</p>
+    </section>
+
+    <section class="trc-detail" id="trcDetail" hidden aria-live="polite">
+      <div class="trc-detail-head">
+        <div class="trc-detail-title">
+          <span class="trc-detail-label">dc_traceability_id =</span>
+          <code id="trcDetailId">—</code>
+          <button type="button" class="pg-action-btn" id="trcCopyBtn" title="Copy id">Copy</button>
+        </div>
+        <span class="trc-status trc-status-pending" id="trcStatus">⏳ Waiting for Apigee Analytics</span>
+      </div>
+      <div class="trc-meta" id="trcMeta"></div>
+      <div class="trc-kpis">
+        <div class="metric-item"><span class="metric-label">Agent tool calls</span><span class="metric-val" id="trcKpiTools">--</span></div>
+        <div class="metric-item highlight"><span class="metric-label">Calls that reached Apigee</span><span class="metric-val" id="trcKpiApigee">--</span></div>
+        <div class="metric-item" title="Calls Agent Gateway stopped before any API: they never reached Apigee"><span class="metric-label">Stopped at Agent Gateway</span><span class="metric-val" id="trcKpiGw">--</span></div>
+        <div class="metric-item"><span class="metric-label">Refused by Apigee</span><span class="metric-val" id="trcKpiBlocked">--</span></div>
+        <div class="metric-item"><span class="metric-label">LLM tokens</span><span class="metric-val" id="trcKpiTokens">--</span></div>
+        <div class="metric-item" title="LLM cost of this turn, computed by Apigee per call from list prices (llm.properties)"><span class="metric-label">Est. LLM cost</span><span class="metric-val" id="trcKpiCost">--</span></div>
+      </div>
+
+      <p class="trc-summary" id="trcSummary" hidden></p>
+
+      <h4 class="trc-h">① How far did each call get? <span class="trc-h-sub">one turn = several calls, all with this id · one row per call</span></h4>
+      <div class="table-responsive">
+        <table class="data-table trc-journey" id="trcJourney">
+          <thead><tr><th>#</th><th>Call</th><th>🤖 Agent</th><th>🛂 Agent Gateway</th><th>🔶 Apigee</th></tr></thead>
+          <tbody id="trcJourneyBody"><tr><td colspan="5" class="empty-cell">Pick an id.</td></tr></tbody>
+        </table>
+      </div>
+
+      <h4 class="trc-h">② The same id in every layer <span class="trc-h-sub">each product's own logs, searched by this id · click a layer to filter the timeline</span></h4>
+      <div class="trc-layers" id="trcLayers"></div>
+
+      <h4 class="trc-h">③ Timeline across layers <span class="trc-h-sub" id="trcTimelineSub">all layers · live, a few seconds after the call</span></h4>
+      <ol class="trc-timeline" id="trcTimeline"></ol>
+      <p class="trc-empty" id="trcTimelineEmpty">Waiting for the first log entries…</p>
+      <p class="trc-hint" id="trcTimelineNote"></p>
+
+      <h4 class="trc-h">④ What Apigee Analytics recorded <span class="trc-h-sub">Stats API · filter <code>dc_traceability_id</code> · arrives in minutes</span></h4>
+      <div class="table-responsive">
+        <table class="data-table trc-table">
+          <thead><tr><th>Proxy</th><th>Tool / model</th><th>HTTP</th><th>Decided by</th><th>Policy</th><th>User → agent</th><th>Calls</th><th>Avg ms</th><th>Tokens</th></tr></thead>
+          <tbody id="trcApigeeBody"><tr><td colspan="9" class="empty-cell">Pick an id.</td></tr></tbody>
+        </table>
+      </div>
+      <p class="trc-hint" id="trcHint"></p>
+    </section>
+
+    <!-- Recent ids -->
+    <div class="table-card trc-list-card">
+      <div class="table-header">
+        <div>
+          <h3>Recent traceability ids <span class="badge-counter" id="trcCount">0</span></h3>
+          <p class="table-desc">Runs from this UI (instant) plus ids Apigee Analytics has seen. Click a row to filter.</p>
+        </div>
+      </div>
+      <div class="table-responsive">
+        <table class="data-table">
+          <thead><tr><th>Traceability id</th><th>Time</th><th>Scenario</th><th>Verdict</th><th>Tool calls</th><th>In Apigee</th></tr></thead>
+          <tbody id="trcListBody"><tr><td colspan="6" class="empty-cell">No runs yet. Run a scenario, then come back here.</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
     </div>
   </aside>
 
@@ -326,6 +473,72 @@
     </div>
   </div>
 
+  <!-- ===================== S8 EXPLAINER MODAL (BigQuery IAM) ===================== -->
+  <div class="modal-overlay" id="s8Modal" role="dialog" aria-modal="true" aria-labelledby="s8ModalTitle">
+    <div class="modal-card explainer-card">
+      <div class="modal-header">
+        <div class="modal-title-group">
+          <h2 class="modal-heading" id="s8ModalTitle">S8 &amp; S9 · How the agent reads BigQuery as itself</h2>
+          <span class="modal-badge">Agent Identity + IAM</span>
+        </div>
+        <button type="button" class="close-btn" data-close-explainer aria-label="Close dialog (Esc)">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="modal-diagram-container">
+          <div class="xp-diagram" role="img" aria-label="RM Agent on Agent Runtime, through Agent Gateway, to the BigQuery API where IAM allows the KYC table and denies the HR table">
+            <div class="xp-node xp-agent">
+              <span class="xp-icon" aria-hidden="true">🤖</span>
+              <span class="xp-name">RM Agent</span>
+              <span class="xp-sub">Agent Runtime</span>
+              <span class="xp-chip">🪪 own Agent Identity</span>
+              <span class="xp-chip xp-chip-ok">no key · no service account</span>
+            </div>
+            <div class="xp-hop" aria-hidden="true"><span class="xp-num">1</span><span class="xp-line"></span></div>
+            <div class="xp-node xp-agw">
+              <span class="xp-icon" aria-hidden="true">🛂</span>
+              <span class="xp-name">Agent Gateway</span>
+              <span class="xp-sub">egress allowlist</span>
+              <span class="xp-chip xp-chip-ok mono">✓ bigquery.googleapis.com</span>
+            </div>
+            <div class="xp-hop" aria-hidden="true"><span class="xp-num">2</span><span class="xp-line"></span></div>
+            <div class="xp-node xp-iam">
+              <span class="xp-icon" aria-hidden="true">🔐</span>
+              <span class="xp-name">BigQuery API + IAM</span>
+              <span class="xp-sub">checks the caller on every table</span>
+              <span class="xp-chip mono">jobUser · project</span>
+            </div>
+            <div class="xp-hop" aria-hidden="true"><span class="xp-num">3</span><span class="xp-line"></span></div>
+            <div class="xp-tables">
+              <div class="xp-table xp-allow">
+                <span class="xp-table-name mono">cymbal_kyc.customer_risk</span>
+                <span class="xp-table-why">dataViewer granted</span>
+                <span class="xp-table-res">✓ 200 · 1 row</span>
+                <a class="xp-table-link" target="_blank" rel="noopener noreferrer" title="Open the table in BigQuery, then Share → Manage permissions"
+                   href="https://console.cloud.google.com/bigquery?referrer=search&amp;project=YOUR_PROJECT_ID&amp;ws=!1m6!1m5!4m3!1sYOUR_PROJECT_ID!2scymbal_kyc!3scustomer_risk!23sRESOURCE_LIST">🔗 View permissions in BigQuery ↗</a>
+              </div>
+              <div class="xp-table xp-deny">
+                <span class="xp-table-name mono">cymbal_hr.staff_compensation</span>
+                <span class="xp-table-why">no grant</span>
+                <span class="xp-table-res">⛔ 403 Access Denied</span>
+                <a class="xp-table-link" target="_blank" rel="noopener noreferrer" title="Open the table in BigQuery, then Share → Manage permissions"
+                   href="https://console.cloud.google.com/bigquery?referrer=search&amp;project=YOUR_PROJECT_ID&amp;ws=!1m6!1m5!4m3!1sYOUR_PROJECT_ID!2scymbal_hr!3sstaff_compensation!23sRESOURCE_LIST">🔗 View permissions in BigQuery ↗</a>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="modal-steps-grid">
+          <div class="modal-step-card"><span class="step-tag">STEP 1</span><h3 class="step-title">Agent has its own identity</h3><p class="step-desc">The BigQuery client uses the RM Agent's <b>Agent Identity</b> via ADC. Nothing to leak or rotate.</p></div>
+          <div class="modal-step-card"><span class="step-tag">STEP 2</span><h3 class="step-title">Gateway lets it out</h3><p class="step-desc">Agent Gateway allows the RM Agent to reach <code>bigquery.googleapis.com</code>. It decides <i>where</i>, not <i>which data</i>.</p></div>
+          <div class="modal-step-card"><span class="step-tag">STEP 3</span><h3 class="step-title">IAM decides per table</h3><p class="step-desc"><code>dataViewer</code> on the KYC table only. No grant on <code>cymbal_hr</code>.</p></div>
+          <div class="modal-step-card"><span class="step-tag">RESULT</span><h3 class="step-title">One allowed, one refused</h3><p class="step-desc">KYC returns a row; HR gets <b>403</b>. The trace shows <b>Decided by: IAM</b>.</p></div>
+        </div>
+        <div class="xp-grant">
+          <span class="xp-grant-label">The one grant that makes it work</span>
+          <code class="xp-grant-code">bq add-iam-policy-binding --member="principal://…/reasoningEngines/&lt;id&gt;" --role=roles/bigquery.dataViewer cymbal_kyc.customer_risk</code>
+        </div>
+      </div>
+    </div>
+  </div>
 
   <div class="toast-container" id="toastContainer" aria-live="polite"></div>
 

@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!--
+  One structured Cloud Logging entry per call (log cymbal-ge-demo-trace), written after the
+  response is sent (PostClientFlow: runs for successes and rejections, adds no latency). The JSON is built by the
+  cymbal-ge-demo-traceability shared flow (trace.log_json): ids, decision, tool, user, agent, tokens, cost, timing.
+  Find a turn with jsonPayload.traceability_id="trc-..." (label values are static: Apigee does not resolve
+  variables in <Labels>, verified live). No request or response body, no keys, no tokens. Needs roles/logging.logWriter on the proxy's service account.
+-->
+<MessageLogging continueOnError="true" enabled="true" name="ML-Trace-Log">
+    <CloudLogging>
+        <LogName>projects/{organization.name}/logs/cymbal-ge-demo-trace</LogName>
+        <Message contentType="application/json">{trace.log_json}</Message>
+        <Labels>
+            <Label>
+                <Key>app</Key>
+                <Value>cymbal-ge-demo</Value>
+            </Label>
+        </Labels>
+        <ResourceType>api</ResourceType>
+    </CloudLogging>
+</MessageLogging>

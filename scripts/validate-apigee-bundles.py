@@ -144,6 +144,12 @@ def check_bundle(name, base):
                 if rel.startswith("policies/") and "AssignVariable" in text and var.startswith(OWNED_PREFIXES) \
                         and not var.startswith(("target.", "request.header", "response.header")):
                     bad(f"{name}: {rel} assigns Apigee-owned variable {var}")
+    # FlowCallout -> shared flow bundle must exist in this repo (deployed first by setup-apigee.sh)
+    for pn, root in policies.items():
+        if root.tag == "FlowCallout":
+            sf = (root.findtext("SharedFlowBundle") or "").strip()
+            if not os.path.isdir(os.path.join(APIGEE, sf, "sharedflowbundle")):
+                bad(f"{name}: {pn} calls unknown shared flow {sf!r}")
     # KVM / JWT secrets must only flow through private.* variables
     for pn, root in policies.items():
         for v in root.iter("Value"):
@@ -157,6 +163,62 @@ def check_bundle(name, base):
     return len(files)
 
 
+def check_sharedflow(name, base):
+    """Shared flow bundles: descriptor, every Step resolves, every policy/JS used, no secrets."""
+    files = {}
+    for dirpath, _, fnames in os.walk(base):
+        for f in fnames:
+            files[os.path.relpath(os.path.join(dirpath, f), base)] = os.path.join(dirpath, f)
+    trees = {}
+    for rel, path in files.items():
+        if rel.endswith(".xml"):
+            try:
+                trees[rel] = ET.parse(path).getroot()
+            except ET.ParseError as e:
+                bad(f"{name}: XML parse error in {rel}: {e}")
+    desc = trees.get(f"{name}.xml")
+    if desc is None or desc.tag != "SharedFlowBundle" or desc.get("name") != name:
+        bad(f"{name}: missing/incorrect root descriptor sharedflowbundle/{name}.xml")
+    policies = {os.path.basename(r)[:-4]: t for r, t in trees.items() if r.startswith("policies/")}
+    for pn, root in policies.items():
+        if root.get("name") != pn:
+            bad(f"{name}: policies/{pn}.xml name attribute {root.get('name')!r} != file name")
+    used, flows = set(), set()
+    for rel, root in trees.items():
+        if rel.startswith("sharedflows/"):
+            flows.add(root.get("name"))
+            for step in root.iter("Step"):
+                pn = (step.findtext("Name") or "").strip()
+                used.add(pn)
+                if pn not in policies:
+                    bad(f"{name}: {rel} references missing policy {pn}")
+    if desc is not None:
+        for sf in desc.iter("SharedFlow"):
+            if (sf.text or "").strip() not in flows:
+                bad(f"{name}: descriptor lists missing SharedFlow {sf.text}")
+    for pn in policies:
+        if pn not in used:
+            bad(f"{name}: policy {pn} is never attached")
+    jsc_used = set()
+    for pn, root in policies.items():
+        for tag in ("ResourceURL", "IncludeURL"):
+            for el in root.iter(tag):
+                f = (el.text or "").strip().replace("jsc://", "")
+                jsc_used.add(f)
+                if f"resources/jsc/{f}" not in files:
+                    bad(f"{name}: {pn} references missing resources/jsc/{f}")
+        if root.tag == "Javascript" and not root.get("timeLimit"):
+            bad(f"{name}: {pn} has no timeLimit")
+    for rel in files:
+        if rel.startswith("resources/jsc/") and os.path.basename(rel) not in jsc_used:
+            bad(f"{name}: unused JS resource {rel}")
+        text = open(files[rel], encoding="utf-8").read()
+        for pat in SECRET_PATTERNS:
+            if pat.search(text):
+                bad(f"{name}: possible secret in {rel}")
+    return len(files)
+
+
 def main():
     if not os.path.isdir(APIGEE):
         print(f"no apigee/ under {ROOT}")
@@ -167,6 +229,11 @@ def main():
         n = check_bundle(b, os.path.join(APIGEE, b, "apiproxy"))
         total += n
         print(f"  {b}: {n} files")
+    flows = sorted(d for d in os.listdir(APIGEE) if os.path.isdir(os.path.join(APIGEE, d, "sharedflowbundle")))
+    for b in flows:
+        n = check_sharedflow(b, os.path.join(APIGEE, b, "sharedflowbundle"))
+        total += n
+        print(f"  {b} (shared flow): {n} files")
     if problems:
         print(f"FAIL ({len(problems)} problems):")
         for p in problems:

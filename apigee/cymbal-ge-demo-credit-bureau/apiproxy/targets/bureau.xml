@@ -33,6 +33,9 @@
         <Step>
             <Name>AM-Error-Response</Name>
         </Step>
+        <Step>
+            <Name>FC-Trace-Response</Name>
+        </Step>
     </DefaultFaultRule>
     <HTTPTargetConnection>
         <Authentication>

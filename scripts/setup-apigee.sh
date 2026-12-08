@@ -10,6 +10,11 @@
 #   4. API products cymbal-ge-demo-webui / -internal-agent (+ bureau proxy) / -partner / -insights (LLM only)
 #   5. Developer cymbal-ge-demo@example.com + apps -webui-app / -agent-app / -finpal-app / -insights-app
 #   6. App keys -> Secret Manager cymbal-ge-demo-webui-key / -agent-key / -partner-key / -insights-key (masked output)
+#   7. Traceability: org data collectors dc_traceability_id + dc_trc_* (idempotent), shared flow
+#      cymbal-ge-demo-traceability deployed BEFORE the proxies (they FlowCallout it), custom report
+#      "Cymbal GE Demo - Traceability", roles/apigee.analyticsViewer for the web UI SA (Stats API dashboard);
+#      live per-call log: each proxy's ML-Trace-Log (PostClientFlow) writes Cloud Logging log cymbal-ge-demo-trace
+#      (runtime SA: logging.logWriter; web UI SA: logging.viewer + bigquery.resourceViewer for the timeline)
 #   OPT-IN (--with-extproc; NOT used by the demo: the org is at its environment limit):
 #   X. Ext-proc env cymbal-ge-demo-extproc (apigee-service-extension-enabled=true), instance attachment,
 #      envgroup cymbal-ge-demo-extproc-grp (host apigee-extproc.cymbal-ge-demo.internal), proxy cymbal-ge-demo-extproc
@@ -55,6 +60,20 @@ INTERNAL_QUOTA="${INTERNAL_QUOTA:-600}"
 
 KVM="cymbal-ge-demo-kvm"
 KVM_ENTRY="jwt-hs256-secret"
+TRACE_FLOW="cymbal-ge-demo-traceability"
+TRACE_REPORT="Cymbal GE Demo - Traceability"
+WEBUI_SA="${WEBUI_SA:-cymbal-ge-demo-ui@${PROJECT_ID}.iam.gserviceaccount.com}"   # Cloud Run SA (web-ui/deploy-cloudrun.sh)
+# name|type|description  (org-level; shared names are prefixed so other demos in the org are unaffected)
+DATA_COLLECTORS=("dc_traceability_id|STRING|Cymbal GE demo: x-traceability-id (one agent turn)"
+  "dc_trc_source|STRING|Cymbal GE demo: traceability id source (client, gateway, invalid)"
+  "dc_trc_decided_by|STRING|Cymbal GE demo: deciding layer (x-cymbal-decided-by)"
+  "dc_trc_policy|STRING|Cymbal GE demo: decision reason (x-cymbal-policy)"
+  "dc_trc_tool|STRING|Cymbal GE demo: MCP tool, llm:<model> or token:mint"
+  "dc_trc_end_user|STRING|Cymbal GE demo: end user (JWT sub)"
+  "dc_trc_agent|STRING|Cymbal GE demo: agent actor (JWT act) or calling app"
+  "dc_trc_tokens|INTEGER|Cymbal GE demo: LLM total tokens"
+  "dc_trc_session|STRING|Cymbal GE demo: x-traceability-session-id (one conversation, many turns)"
+  "dc_trc_cost_micro|INTEGER|Cymbal GE demo: estimated LLM cost of the call in micro-USD")
 PROXIES=(cymbal-ge-demo-token cymbal-ge-demo-mcp-banking cymbal-ge-demo-llm)
 BUREAU_PROXY="cymbal-ge-demo-credit-bureau"
 EXTPROC_PROXY="cymbal-ge-demo-extproc"
@@ -286,8 +305,9 @@ print((det or urls or [""])[0])' 2>/dev/null || true
 }
 
 stage_bundle() { # stage_bundle PROXY -> prints zip path
-  local p="$1" s="$TMP/stage/$1"
-  rm -rf "$s"; mkdir -p "$s"; cp -R "$ROOT/apigee/$p/apiproxy" "$s/apiproxy"
+  local p="$1" s="$TMP/stage/$1" kind=apiproxy
+  [ -d "$ROOT/apigee/$p/sharedflowbundle" ] && kind=sharedflowbundle
+  rm -rf "$s"; mkdir -p "$s"; cp -R "$ROOT/apigee/$p/$kind" "$s/$kind"
   case "$p" in
     cymbal-ge-demo-llm)
       sed -i.bak -e "s|^vertex_project=.*|vertex_project=${PROJECT_ID}|" "$s/apiproxy/resources/properties/llm.properties" ;;
@@ -298,11 +318,11 @@ stage_bundle() { # stage_bundle PROXY -> prints zip path
       sed -i.bak -e "s|^credit_bureau_hosts=.*|credit_bureau_hosts=${CB_HOSTS}|" "$s/apiproxy/resources/properties/extproc.properties" ;;
   esac
   find "$s" -name '*.bak' -delete
-  python3 - "$s" "$TMP/$p.zip" <<'PY'
+  python3 - "$s" "$TMP/$p.zip" "$kind" <<'PY'
 import os, sys, zipfile
-src, out = sys.argv[1], sys.argv[2]
+src, out, kind = sys.argv[1], sys.argv[2], sys.argv[3]
 with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
-    for d, _, fs in os.walk(os.path.join(src, "apiproxy")):
+    for d, _, fs in os.walk(os.path.join(src, kind)):
         for f in sorted(fs):
             full = os.path.join(d, f)
             z.write(full, os.path.relpath(full, src))
@@ -310,24 +330,25 @@ PY
   echo "$TMP/$p.zip"
 }
 
-import_and_deploy() { # PROXY ENV SA(optional)
-  local p="$1" env="$2" sa="${3:-}" zip code rev state start q
+import_and_deploy() { # PROXY_OR_SHAREDFLOW ENV SA(optional)
+  local p="$1" env="$2" sa="${3:-}" zip code rev state start q coll=apis
+  [ -d "$ROOT/apigee/$p/sharedflowbundle" ] && coll=sharedflows
   zip=$(stage_bundle "$p")
   if [ "$DRY_RUN" = 1 ]; then
-    echo "   [dry-run] POST ${API}/apis?name=${p}&action=import  <- $(basename "$zip") ($(python3 -c 'import sys,zipfile; print(len(zipfile.ZipFile(sys.argv[1]).namelist()))' "$zip") files)"
-    echo "   [dry-run] POST ${API}/environments/${env}/apis/${p}/revisions/<new>/deployments?override=true${sa:+&serviceAccount=${sa}}"
+    echo "   [dry-run] POST ${API}/${coll}?name=${p}&action=import  <- $(basename "$zip") ($(python3 -c 'import sys,zipfile; print(len(zipfile.ZipFile(sys.argv[1]).namelist()))' "$zip") files)"
+    echo "   [dry-run] POST ${API}/environments/${env}/${coll}/${p}/revisions/<new>/deployments?override=true${sa:+&serviceAccount=${sa}}"
     return 0
   fi
   code="$(curl -sS -o "$TMP/body" -w '%{http_code}' -X POST -H @"$TMP/auth" -F "file=@${zip};type=application/zip" \
-    "${API}/apis?name=${p}&action=import" 2>/dev/null)" || true
+    "${API}/${coll}?name=${p}&action=import" 2>/dev/null)" || true
   ok "${code:-000}" || fail "import $p" "${code:-000}"
   rev="$(jget revision)"; [ -n "$rev" ] || fail "import $p (no revision)" "$code"
   echo "   📦 $p imported as revision $rev"
   q="override=true"; [ -n "$sa" ] && q="${q}&serviceAccount=${sa}"
-  code=$(api POST "/environments/${env}/apis/${p}/revisions/${rev}/deployments?${q}"); ok "$code" || fail "deploy $p r$rev to $env" "$code"
+  code=$(api POST "/environments/${env}/${coll}/${p}/revisions/${rev}/deployments?${q}"); ok "$code" || fail "deploy $p r$rev to $env" "$code"
   start=$(date +%s)
   while :; do
-    code=$(api GET "/environments/${env}/apis/${p}/revisions/${rev}/deployments")
+    code=$(api GET "/environments/${env}/${coll}/${p}/revisions/${rev}/deployments")
     state="$(jget state)"
     [ "$state" = READY ] && break
     [ "$state" = ERROR ] && fail "deployment of $p r$rev" "$code"
@@ -337,7 +358,27 @@ import_and_deploy() { # PROXY ENV SA(optional)
   echo "   🚀 $p r$rev READY in $env"
 }
 
+# ---------- 2b. traceability data collectors (org-level, before any bundle uses them) ----------
+echo "🧵 Traceability data collectors"
+for entry in "${DATA_COLLECTORS[@]}"; do
+  IFS='|' read -r dc dctype dcdesc <<< "$entry"
+  code=$(api GET "/datacollectors/${dc}")
+  if [ "$code" = 200 ]; then
+    have="$(jget type)"
+    [ "$have" = "$dctype" ] || [ "$HAVE_TOKEN" = 0 ] || { echo "❌ data collector $dc exists with type $have (need $dctype; type is immutable)" >&2; exit 1; }
+    echo "   ✔ $dc ($dctype)"
+  elif absent "$code"; then
+    f=$(N="$dc" T="$dctype" D="$dcdesc" jsonfile "dc-$dc" '{"name": os.environ["N"], "type": os.environ["T"], "description": os.environ["D"]}')
+    code=$(api POST "/datacollectors" "$f"); ok "$code" || [ "$code" = 409 ] || fail "create data collector $dc" "$code"
+    new "data collector $dc ($dctype)"
+  else
+    fail "get data collector $dc" "$code"
+  fi
+done
+
 if [ "$DO_DEPLOY" = 1 ]; then
+  echo "🧵 Shared flow $TRACE_FLOW -> $APIGEE_ENV (before the proxies that call it)"
+  import_and_deploy "$TRACE_FLOW" "$APIGEE_ENV" ""
   echo "📦 Proxies -> $APIGEE_ENV (runtime SA $RUNTIME_SA)"
   for p in "${PROXIES[@]}"; do import_and_deploy "$p" "$APIGEE_ENV" "$RUNTIME_SA"; done
 
@@ -512,6 +553,102 @@ PY
   echo "   🔑 $app key ****$(tail -c 4 "$TMP/key-$app") -> $secret"
   rm -f "$TMP/key-$app"
 done
+
+# ---------- 7b. traceability custom report + dashboard read access ----------
+echo "📊 Custom report \"$TRACE_REPORT\""
+code=$(api GET "/reports")
+if ok "$code" && python3 -c 'import json,sys; sys.exit(0 if any(r.get("displayName")==sys.argv[2] for r in json.load(open(sys.argv[1])).get("qualifier",[])) else 1)' "$TMP/body" "$TRACE_REPORT" 2>/dev/null; then
+  echo "   ✔ report exists (Apigee console > Analytics > Custom reports)"
+elif ok "$code" || absent "$code"; then
+  f=$(R="$TRACE_REPORT" E="$APIGEE_ENV" jsonfile trace-report '{"displayName": os.environ["R"], "environment": os.environ["E"],
+    "chartType": "column", "timeUnit": "minute", "sortOrder": "DESC",
+    "dimensions": ["dc_traceability_id", "apiproxy", "dc_trc_tool", "dc_trc_decided_by", "dc_trc_policy", "response_status_code"],
+    "metrics": [{"name": "message_count", "function": "sum"}, {"name": "total_response_time", "function": "avg"},
+                {"name": "dc_trc_tokens", "function": "sum"}, {"name": "dc_trc_cost_micro", "function": "sum"}],
+    "filter": "(apiproxy like \u0027cymbal-ge-demo%\u0027)",
+    "properties": [{"property": "__ui__", "value": [{"name": "description", "value": "One row per traceability id and API call outcome. Add a filter dc_traceability_id eq trc-... to follow one agent turn."}]}]}')
+  code=$(api POST "/reports" "$f"); ok "$code" || echo "   ⚠️  custom report not created (HTTP $code); create it in the console with dimension dc_traceability_id"
+  ok "$code" && new "custom report \"$TRACE_REPORT\""
+else
+  echo "   ⚠️  could not list custom reports (HTTP $code)"
+fi
+if [ "$DRY_RUN" = 1 ]; then
+  echo "   [dry-run] gcloud projects add-iam-policy-binding $PROJECT_ID --member serviceAccount:$WEBUI_SA --role roles/apigee.analyticsViewer"
+elif gcloud iam service-accounts describe "$WEBUI_SA" --project "$PROJECT_ID" >/dev/null 2>&1; then
+  gcloud projects add-iam-policy-binding "$PROJECT_ID" --member "serviceAccount:$WEBUI_SA" \
+    --role roles/apigee.analyticsViewer --condition=None --quiet >/dev/null && echo "   ✔ $WEBUI_SA has roles/apigee.analyticsViewer (Traceability dashboard)"
+else
+  echo "   ⚠️  web UI SA $WEBUI_SA not found: grant roles/apigee.analyticsViewer to the Cloud Run SA for Audit Log → Traceability"
+fi
+
+# Live per-call log (MessageLogging ML-Trace-Log -> Cloud Logging log cymbal-ge-demo-trace): the proxies' runtime SA
+# writes it; the web UI SA reads it, plus Agent Gateway request logs and BigQuery job metadata for the timeline.
+grant_role() { # MEMBER_SA ROLE WHY
+  if [ "$DRY_RUN" = 1 ]; then echo "   [dry-run] gcloud projects add-iam-policy-binding $PROJECT_ID --member serviceAccount:$1 --role $2"; return 0; fi
+  gcloud iam service-accounts describe "$1" --project "$PROJECT_ID" >/dev/null 2>&1 || { echo "   ⚠️  SA $1 not found: grant $2 later ($3)"; return 0; }
+  gcloud projects add-iam-policy-binding "$PROJECT_ID" --member "serviceAccount:$1" --role "$2" --condition=None --quiet >/dev/null \
+    && echo "   ✔ $1 has $2 ($3)"
+}
+echo "🪵 Live traceability log (Cloud Logging)"
+grant_role "$RUNTIME_SA" roles/logging.logWriter "Apigee writes one log entry per call"
+grant_role "$WEBUI_SA" roles/logging.viewer "Audit Log reads the live call log and Agent Gateway request log"
+grant_role "$WEBUI_SA" roles/bigquery.resourceViewer "Audit Log lists BigQuery jobs labelled with the traceability id"
+grant_role "$WEBUI_SA" roles/cloudtrace.user "Audit Log reads the Apigee distributed trace (Cloud Trace) of a turn"
+
+# ---------- 7c. Apigee distributed trace -> Cloud Trace (OpenTelemetry), demo proxies only ----------
+# Env traceConfig: exporter OPEN_TELEMETRY_CLOUD_TRACE (OTLP, OTel span names), env sampler OFF so other proxies
+# in this shared env are not traced; one override per demo proxy at 100%. A request carrying a sampled W3C
+# traceparent (the agent and the web UI send one) is traced by its header flag. The Cloud Trace endpoint
+# (project) is immutable once set, so an existing exporter of another kind is reported, never replaced.
+echo "📈 Apigee distributed trace (Cloud Trace, OpenTelemetry)"
+if [ "$DRY_RUN" = 1 ]; then
+  echo "   [dry-run] gcloud services enable cloudtrace.googleapis.com telemetry.googleapis.com serviceusage.googleapis.com"
+else
+  gcloud services enable cloudtrace.googleapis.com telemetry.googleapis.com serviceusage.googleapis.com --project "$PROJECT_ID" --quiet >/dev/null 2>&1 \
+    && echo "   ✔ Cloud Trace, Telemetry and Service Usage APIs enabled" || echo "   ⚠️  could not enable the Cloud Trace / Telemetry APIs"
+fi
+APIGEE_P4SA="service-$(gcloud projects describe "$PROJECT_ID" --format='value(projectNumber)' 2>/dev/null)@gcp-sa-apigee.iam.gserviceaccount.com"
+for r in roles/telemetry.tracesWriter roles/serviceusage.serviceUsageConsumer; do
+  if [ "$DRY_RUN" = 1 ]; then echo "   [dry-run] grant $r to $APIGEE_P4SA"; continue; fi
+  gcloud projects add-iam-policy-binding "$PROJECT_ID" --member "serviceAccount:$APIGEE_P4SA" --role "$r" --condition=None --quiet >/dev/null \
+    && echo "   ✔ Apigee service agent has $r (span export)"
+done
+code=$(api GET "/environments/${APIGEE_ENV}/traceConfig")
+exporter=$(ok "$code" && jget exporter || true)
+TRACE_OK=1
+case "$exporter" in
+  ""|EXPORTER_UNSPECIFIED)
+    f=$(P="$PROJECT_ID" jsonfile trace-config '{"exporter": "OPEN_TELEMETRY_CLOUD_TRACE", "endpoint": os.environ["P"],
+      "samplingConfig": {"sampler": "OFF"}, "traceProtocol": "OTLP", "spanSemantics": "OTEL"}')
+    code=$(api PATCH "/environments/${APIGEE_ENV}/traceConfig" "$f")
+    ok "$code" && new "traceConfig on $APIGEE_ENV: OPEN_TELEMETRY_CLOUD_TRACE -> $PROJECT_ID, env sampler OFF" \
+      || { TRACE_OK=0; echo "   ⚠️  traceConfig not set (HTTP $code)"; } ;;
+  OPEN_TELEMETRY_CLOUD_TRACE) echo "   ✔ traceConfig already exports to Cloud Trace with OpenTelemetry (left as is)" ;;
+  CLOUD_TRACE)
+    if [ "$(jget endpoint)" = "$PROJECT_ID" ]; then
+      f=$(P="$PROJECT_ID" jsonfile trace-config '{"exporter": "OPEN_TELEMETRY_CLOUD_TRACE", "endpoint": os.environ["P"],
+        "samplingConfig": {"sampler": "OFF"}, "traceProtocol": "OTLP", "spanSemantics": "OTEL"}')
+      code=$(api PATCH "/environments/${APIGEE_ENV}/traceConfig" "$f")
+      ok "$code" && new "traceConfig on $APIGEE_ENV: OpenCensus -> OpenTelemetry (same project)" || { TRACE_OK=0; echo "   ⚠️  traceConfig not updated (HTTP $code)"; }
+    else TRACE_OK=0; echo "   ⚠️  $APIGEE_ENV already exports to Cloud Trace in $(jget endpoint): not changed"; fi ;;
+  *) TRACE_OK=0; echo "   ⚠️  $APIGEE_ENV already exports traces to $exporter: not changed (the Cloud Trace card stays empty)" ;;
+esac
+if [ "$TRACE_OK" = 1 ]; then
+  code=$(api GET "/environments/${APIGEE_ENV}/traceConfig/overrides"); cp "$TMP/body" "$TMP/overrides" 2>/dev/null || echo '{}' > "$TMP/overrides"
+  for p in "${PROXIES[@]}" "$BUREAU_PROXY"; do
+    oid=$(python3 -c 'import json,sys
+d=json.load(open(sys.argv[1])) if open(sys.argv[1]).read().strip() else {}
+print(next((o["name"] for o in d.get("traceConfigOverrides",[]) if o.get("apiProxy")==sys.argv[2]),""))' "$TMP/overrides" "$p" 2>/dev/null || true)
+    if [ -n "$oid" ]; then
+      f=$(jsonfile trace-ov '{"samplingConfig": {"sampler": "PROBABILITY", "samplingRate": 1.0}}')
+      code=$(api PATCH "/environments/${APIGEE_ENV}/traceConfig/overrides/${oid}?updateMask=samplingConfig" "$f")
+    else
+      f=$(P="$p" jsonfile trace-ov '{"apiProxy": os.environ["P"], "samplingConfig": {"sampler": "PROBABILITY", "samplingRate": 1.0}}')
+      code=$(api POST "/environments/${APIGEE_ENV}/traceConfig/overrides" "$f")
+    fi
+    ok "$code" && echo "   ✔ trace override $p: 100%" || echo "   ⚠️  trace override $p not set (HTTP $code)"
+  done
+fi
 
 # ---------- 8. readback ----------
 echo "🔎 Readback"

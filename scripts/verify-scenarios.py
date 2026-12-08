@@ -26,6 +26,7 @@ EXPECT = {
     "s4-user-limit": ("blocked", "apigee", "user-transfer-limit", "delegation"),
     "s7-wrong-agent": ("blocked", "agent-gateway", "egress-not-authorized", "insights"),
     "s8-agent-iam": ("blocked", "iam", "bigquery-access-denied", "kyc-ok"),
+    "s9-agent-iam-allowed": ("allowed", "iam", "bigquery-table-grant", "kyc-ok"),
     "s6-partner": ("blocked", "apigee", "product-quota", None),
     "s5-third-party-quota": ("blocked", "apigee", "credit-bureau-quota", None),
 }

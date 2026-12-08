@@ -14,6 +14,9 @@
     <PreFlow name="PreFlow">
         <Request>
             <Step>
+                <Name>FC-Trace-Request</Name>
+            </Step>
+            <Step>
                 <Name>AM-Reject-Method</Name>
                 <Condition>request.verb != "POST"</Condition>
             </Step>
@@ -51,8 +54,20 @@
     <Flows/>
     <PostFlow name="PostFlow">
         <Request/>
-        <Response/>
+        <Response>
+            <Step>
+                <Name>FC-Trace-Response</Name>
+            </Step>
+        </Response>
     </PostFlow>
+    <PostClientFlow name="PostClientFlow">
+        <Response>
+            <Step>
+                <Name>ML-Trace-Log</Name>
+                <Condition>trace.log_json != null</Condition>
+            </Step>
+        </Response>
+    </PostClientFlow>
     <DefaultFaultRule name="default">
         <AlwaysEnforce>true</AlwaysEnforce>
         <Step>
@@ -60,6 +75,9 @@
         </Step>
         <Step>
             <Name>AM-Error-Response</Name>
+        </Step>
+        <Step>
+            <Name>FC-Trace-Response</Name>
         </Step>
     </DefaultFaultRule>
     <HTTPProxyConnection>

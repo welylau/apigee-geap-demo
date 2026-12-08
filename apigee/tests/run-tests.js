@@ -512,5 +512,176 @@ test('error mapping: key fault 401, reject reasons, default 500', function () {
   assert.strictEqual(e.error.code, 401);
 });
 
+// ============================================================================ traceability (shared flow)
+var TRB = 'cymbal-ge-demo-traceability';
+var TRDIR = path.join(A, TRB, 'sharedflowbundle', 'resources', 'jsc');
+var TR = require(path.join(TRDIR, 'trace-lib.js'));
+function runTrace(resource, vars) {
+  var ctx = {
+    getVariable: function (k) { return Object.prototype.hasOwnProperty.call(vars, k) ? vars[k] : null; },
+    setVariable: function (k, v) { vars[k] = v; },
+    removeVariable: function (k) { delete vars[k]; }
+  };
+  var code = fs.readFileSync(path.join(TRDIR, 'trace-lib.js'), 'utf8') + '\n;\n' + fs.readFileSync(path.join(TRDIR, resource), 'utf8');
+  vm.runInNewContext(code, { context: ctx }, { filename: TRB + '/' + resource, timeout: 1000 });
+  return vars;
+}
+var NOW = Date.UTC(2026, 11, 7, 9, 0, 0);
+console.log('Traceability (cymbal-ge-demo-traceability)');
+test('normalize: valid client ids kept (agent turn and partner)', function () {
+  assert.deepStrictEqual(TR.normalize('trc-20261207-7kq2m9x4ab', NOW), { id: 'trc-20261207-7kq2m9x4ab', source: 'client' });
+  assert.deepStrictEqual(TR.normalize('  trc-20261207-7kq2m9x4ab-p ', NOW), { id: 'trc-20261207-7kq2m9x4ab-p', source: 'client' });
+  // user-typed ids: "trc-" + 6-40 chars of [a-z0-9-]
+  ['trc-acme-q4-demo-01', 'trc-abcdef', 'trc-' + new Array(41).join('a')].forEach(function (ok) {
+    assert.deepStrictEqual(TR.normalize(ok, NOW), { id: ok, source: 'client' }, ok);
+  });
+});
+test('normalize: missing -> gateway-minted id with -g suffix and today\'s date', function () {
+  var n = TR.normalize(null, NOW);
+  assert.strictEqual(n.source, 'gateway');
+  assert.ok(/^trc-20261207-[a-z0-9]{10}-g$/.test(n.id), n.id);
+  assert.strictEqual(TR.normalize('', NOW).source, 'gateway');
+});
+test('normalize: invalid values are replaced, never echoed (injection / cardinality)', function () {
+  ['TRC-20261207-7KQ2M9X4AB', 'trc-abcde', 'trc--abcdefg', 'trc-abcdefg-', 'trc-abc_defg', 'trc-abc defg', 'abc-20261207-7kq2m9x4ab',
+   'trc-' + new Array(42).join('a'), "trc-x'; drop--", 'trc-20261207-7kq2m9x4ab\r\nx: y', '<script>alert(1)</script>',
+   new Array(500).join('a')].forEach(function (bad) {
+    var n = TR.normalize(bad, NOW);
+    assert.strictEqual(n.source, 'invalid', bad);
+    assert.notStrictEqual(n.id, bad);
+    assert.ok(/^trc-\d{8}-[a-z0-9]{10}-g$/.test(n.id), n.id);
+  });
+});
+test('label/actor/operation/tokens helpers', function () {
+  assert.strictEqual(TR.label('a b<c>'), 'a_b_c_');
+  assert.strictEqual(TR.label(new Array(100).join('x')).length, 64);
+  assert.strictEqual(TR.actor(JSON.stringify({ sub: 'cymbal-ge-demo-agent-app', agent: 'rm-agent' }), null, 'app'), 'rm-agent');
+  assert.strictEqual(TR.actor(null, null, 'cymbal-ge-demo-finpal-app'), 'cymbal-ge-demo-finpal-app');
+  assert.strictEqual(TR.actor('not json', 'insights-agent', 'x'), 'insights-agent');
+  assert.strictEqual(TR.operation({ mcpTool: 'transfer_funds' }), 'transfer_funds');
+  assert.strictEqual(TR.operation({ model: 'gemini-3.5-flash' }), 'llm:gemini-3.5-flash');
+  assert.strictEqual(TR.operation({ proxy: 'cymbal-ge-demo-token' }), 'token:mint');
+  assert.strictEqual(TR.tokens('1234'), '1234');
+  assert.strictEqual(TR.tokens(null), null);
+  assert.strictEqual(TR.tokens('abc'), null);
+});
+test('glue: request phase sets trace.id/source and the normalized target header', function () {
+  var v = runTrace('trace-request.js', { 'request.header.x-traceability-id': 'bogus', 'system.timestamp': NOW });
+  assert.strictEqual(v['trace.source'], 'invalid');
+  assert.strictEqual(v['request.header.x-traceability-id'], v['trace.id']);
+  var w = runTrace('trace-request.js', { 'request.header.x-traceability-id': 'trc-20261207-abcdefghij' });
+  assert.strictEqual(w['trace.id'], 'trc-20261207-abcdefghij');
+  assert.strictEqual(w['trace.source'], 'client');
+});
+test('glue: response phase echoes id and captures decision once (MCP 403 user limit)', function () {
+  var v = runTrace('trace-request.js', { 'request.header.x-traceability-id': 'trc-20261207-abcdefghij' });
+  v['response.status.code'] = 403;
+  v['response.header.x-cymbal-decided-by'] = 'apigee';
+  v['response.header.x-cymbal-policy'] = 'user-transfer-limit';
+  v['mcp.tool'] = 'transfer_funds';
+  v['jwt.JWT-Verify-UserToken.decoded.claim.sub'] = 'teller-bob';
+  v['jwt.JWT-Verify-UserToken.decoded.claim.act'] = RM_ACT;
+  runTrace('trace-response.js', v);
+  assert.strictEqual(v['response.header.x-traceability-id'], 'trc-20261207-abcdefghij');
+  assert.strictEqual(v['message.header.x-traceability-id'], 'trc-20261207-abcdefghij');
+  assert.strictEqual(v['trace.capture_now'], 'true');
+  assert.strictEqual(v['trace.dc.decided_by'], 'apigee');
+  assert.strictEqual(v['trace.dc.policy'], 'user-transfer-limit');
+  assert.strictEqual(v['trace.dc.tool'], 'transfer_funds');
+  assert.strictEqual(v['trace.dc.end_user'], 'teller-bob');
+  assert.strictEqual(v['trace.dc.agent'], 'rm-agent');
+  assert.strictEqual(v['trace.dc.tokens'], undefined);
+  runTrace('trace-response.js', v); // target fault rule + proxy fault rule
+  assert.strictEqual(v['trace.capture_now'], 'false');
+});
+test('glue: response phase LLM success captures model + tokens; empty values stay unset', function () {
+  var v = runTrace('trace-request.js', {});
+  v['response.status.code'] = 200;
+  v['response.header.x-cymbal-decided-by'] = 'apigee';
+  v['ai.upstream_model'] = 'gemini-3.5-flash-lite';
+  v['ai.usage.total'] = 812;
+  v['verifyapikey.VA-VerifyKey.app.name'] = 'cymbal-ge-demo-agent-app';
+  runTrace('trace-response.js', v);
+  assert.strictEqual(v['trace.source'], 'gateway');
+  assert.strictEqual(v['trace.dc.tool'], 'llm:gemini-3.5-flash-lite');
+  assert.strictEqual(v['trace.dc.tokens'], '812');
+  assert.strictEqual(v['trace.dc.agent'], 'cymbal-ge-demo-agent-app');
+  assert.ok(!Object.prototype.hasOwnProperty.call(v, 'trace.dc.policy'));
+  assert.ok(!Object.prototype.hasOwnProperty.call(v, 'trace.dc.end_user'));
+});
+test('glue: response phase without request phase still mints and echoes', function () {
+  var v = runTrace('trace-response.js', { 'response.status.code': 405 });
+  assert.ok(/^trc-\d{8}-[a-z0-9]{10}-g$/.test(v['response.header.x-traceability-id']));
+  assert.strictEqual(v['trace.dc.decided_by'], 'apigee');
+});
+test('glue: fault rule reads the decision from message.* (error flow)', function () {
+  var v = runTrace('trace-request.js', { 'request.header.x-traceability-id': 'trc-20261207-abcdefghij' });
+  v['message.status.code'] = 401;
+  v['message.header.x-cymbal-decided-by'] = 'apigee';
+  v['message.header.x-cymbal-policy'] = 'invalid-api-key';
+  runTrace('trace-response.js', v);
+  assert.strictEqual(v['trace.dc.decided_by'], 'apigee');
+  assert.strictEqual(v['trace.dc.policy'], 'invalid-api-key');
+  assert.strictEqual(v['message.header.x-traceability-id'], 'trc-20261207-abcdefghij');
+});
+test('session id: valid kept, anything else dropped (never minted)', function () {
+  assert.strictEqual(TR.session('ses-20261207-abcdefghij'), 'ses-20261207-abcdefghij');
+  assert.strictEqual(TR.session(' ses-my-conversation-1 '), 'ses-my-conversation-1');
+  ['', null, 'trc-20261207-abcdefghij', 'ses-ab', 'SES-ABCDEFG', "ses-x'; drop--", 'ses-' + new Array(42).join('a')].forEach(function (bad) {
+    assert.strictEqual(TR.session(bad), '', String(bad));
+  });
+  var v = runTrace('trace-request.js', { 'request.header.x-traceability-session-id': 'ses-20261207-abcdefghij' });
+  assert.strictEqual(v['trace.session'], 'ses-20261207-abcdefghij');
+  var w = runTrace('trace-request.js', { 'request.header.x-traceability-session-id': '<bad>' });
+  assert.ok(!('trace.session' in w));
+  assert.ok(!('request.header.x-traceability-session-id' in w), 'invalid session header is not forwarded');
+});
+test('glue: response phase builds one log line with ids, decision, tokens, cost and timing', function () {
+  var v = runTrace('trace-request.js', { 'request.header.x-traceability-id': 'trc-acme-q4-demo-01',
+    'request.header.x-traceability-session-id': 'ses-20261207-abcdefghij' });
+  Object.assign(v, { 'response.status.code': 200, 'response.header.x-cymbal-decided-by': 'apigee', 'response.header.x-cymbal-policy': 'model-routing',
+    'apiproxy.name': 'cymbal-ge-demo-llm', 'ai.upstream_model': 'gemini-3.5-flash', 'ai.usage.total': '1500', 'ai.usage.prompt': '1000',
+    'ai.usage.output': '400', 'ai.usage.thinking': '100', 'ai.cost_micro': '6000', 'client.received.start.timestamp': 1000, 'system.timestamp': 2250,
+    'messageid': 'm-1', 'verifyapikey.VA-VerifyKey.app.name': 'cymbal-ge-demo-agent-app' });
+  runTrace('trace-response.js', v);
+  var l = JSON.parse(v['trace.log_json']);
+  assert.deepStrictEqual(l, { traceability_id: 'trc-acme-q4-demo-01', session_id: 'ses-20261207-abcdefghij', source: 'client',
+    proxy: 'cymbal-ge-demo-llm', tool: 'llm:gemini-3.5-flash', status: 200, decided_by: 'apigee', policy: 'model-routing',
+    agent: 'cymbal-ge-demo-agent-app', model: 'gemini-3.5-flash', tokens: 1500, prompt_tokens: 1000, output_tokens: 400, thinking_tokens: 100,
+    cost_micro_usd: 6000, start_ms: 1000, latency_ms: 1250, message_id: 'm-1' });
+  assert.strictEqual(v['trace.dc.session'], 'ses-20261207-abcdefghij');
+  assert.strictEqual(v['trace.dc.cost_micro'], '6000');
+  var n = runTrace('trace-response.js', { 'message.status.code': 401, 'message.header.x-cymbal-policy': 'invalid-api-key' });
+  var nl = JSON.parse(n['trace.log_json']);
+  assert.strictEqual(nl.status, 401);
+  assert.ok(!('session_id' in nl) && !('cost_micro_usd' in nl) && !('tokens' in nl));
+});
+test('LLM cost: per-model price list, thinking billed as output, unknown model -> null', function () {
+  var L = require(path.join(A, 'cymbal-ge-demo-llm', 'apiproxy', 'resources', 'jsc', 'llm-lib.js'));
+  var P = 'gemini-3.5-flash:1.50:9.00 gemini-3.5-flash-lite:0.30:2.50';
+  var u = { valid: true, prompt: 1000, output: 400, thinking: 100, total: 1500 };
+  assert.strictEqual(L.cost('gemini-3.5-flash', u, P), 1000 * 1.5 + 500 * 9);       // 6000 micro-USD = $0.006
+  assert.strictEqual(L.cost('gemini-3.5-flash-lite', u, P), 1000 * 0.3 + 500 * 2.5); // 1550
+  assert.strictEqual(L.cost('other-model', u, P), null);
+  assert.strictEqual(L.cost('gemini-3.5-flash', { valid: false }, P), null);
+  assert.strictEqual(L.cost('gemini-3.5-flash', u, 'gemini-3.5-flash:x:y'), null);
+});
+test('traceparent -> Cloud Trace id in the log line (malformed or all-zero ignored)', function () {
+  assert.strictEqual(TR.traceIdOf('00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01'), '4bf92f3577b34da6a3ce929d0e0e4736');
+  ['', null, 'garbage', '00-00000000000000000000000000000000-00f067aa0ba902b7-01', '00-4BF92F3577B34DA6A3CE929D0E0E4736-00f067aa0ba902b7-01'].forEach(function (b) {
+    assert.strictEqual(TR.traceIdOf(b), '', String(b));
+  });
+  var v = runTrace('trace-request.js', { 'request.header.x-traceability-id': 'trc-acme-q4-demo-01',
+    'request.header.traceparent': '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01' });
+  v['response.status.code'] = 200;
+  runTrace('trace-response.js', v);
+  assert.strictEqual(JSON.parse(v['trace.log_json']).cloud_trace_id, '4bf92f3577b34da6a3ce929d0e0e4736');
+});
+test('bureau classify exposes the tool name for traceability', function () {
+  var c = CBL.classify(JSON.stringify(call(1, 'get_credit_report', { customer_id: 'CUST-101' })));
+  assert.strictEqual(c.tool, 'get_credit_report');
+  assert.strictEqual(CBL.classify(JSON.stringify(rpc(2, 'tools/list'))).tool, '');
+});
+
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 process.exit(failed ? 1 : 0);

@@ -10,6 +10,8 @@
     context.setVariable('ai.usage.prompt', String(u.prompt));
     context.setVariable('ai.usage.output', String(u.output));
     context.setVariable('ai.usage.thinking', String(u.thinking));
+    var c = LLM.cost(context.getVariable('ai.upstream_model'), u, context.getVariable('propertyset.llm.prices'));
+    if (c !== null) context.setVariable('ai.cost_micro', String(c));
   } else {
     context.setVariable('ai.usage.total', 'unknown');
   }
