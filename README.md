@@ -7,6 +7,7 @@
 ![Cloud Run](https://img.shields.io/badge/Google_Cloud-Cloud_Run-4285F4?logo=googlecloud&logoColor=white)
 ![Python](https://img.shields.io/badge/Python-3.11+-3776AB?logo=python&logoColor=white)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![Video](https://img.shields.io/badge/YouTube-Walkthrough-FF0000?logo=youtube&logoColor=white)](https://youtu.be/4cSQYQ51Ej4)
 
 > [!IMPORTANT]
 > **This is not an official Google product.** It is a demo / reference implementation provided as-is,
@@ -38,7 +39,7 @@ API economics when the caller is an agent.
 
 ## Architecture
 
-**Walkthrough video** (3 min 30 s, AI voice-over, recorded against the live stack): it opens with the architecture (which agent the web app drives, and the three checkpoints), shows S1, S2, S5 and S9 with an "up next" before each, then follows one traceability id through the agent, Agent Gateway, Apigee and the Cloud Trace waterfall. The MP4 is not in this repository (it shows a live project); record your own against your deployment with the storyboard in `videos/recorder/storyboard.js` (Playwright + Cloud Text-to-Speech).
+**▶️ [Watch the walkthrough video on YouTube](https://youtu.be/4cSQYQ51Ej4)** (3 min 30 s, AI voice-over, recorded against the live stack): it opens with the architecture (which agent the web app drives, and the three checkpoints), shows S1, S2, S5 and S9 with an "up next" before each, then follows one traceability id through the agent, Agent Gateway, Apigee and the Cloud Trace waterfall. The MP4 is not in this repository; record your own against your deployment with the storyboard in `videos/recorder/storyboard.js` (Playwright + Cloud Text-to-Speech).
 
 ![Architecture](docs/architecture.png)
 
